@@ -1,0 +1,5 @@
+*.o
+/glyphscape
+/test_mesh
+/test_renderer
+/web/glyphscape.wasm

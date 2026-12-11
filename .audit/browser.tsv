@@ -1,0 +1,5 @@
+ts	phase	decision	why	evidence	result
+2026-12-05T15:40:44-05:00	start	Keep one C renderer and parser	Prove the observatory can be walked in the browser with day/night and local OBJ input	PLAN.md	open
+2026-12-05T15:42:16-05:00	OBJ	Share the bounded parser	Use identical validation on native and browser builds	mesh.c	Native unit and CLI probes passed
+2026-12-05T15:45:54-05:00	Viewer	Keep Clang Wasm adapter and two glyph densities	Clang works without a WASI sysroot and both views show the arch	/tmp/omp-sshots-15e94a61f9101634.webp	Native/Wasm beacon parity and two browser densities verified
+2026-12-05T15:49:44-05:00	Explore	Keep the single Canvas draw path	One draw per frame meets 25 ms; the two-draw diagnostic did not	.audit/observatory-night.webp	Walk and turn, night scrub, second OBJ and invalid-file retention verified; combined 17.8 ms p95

@@ -1,0 +1,83 @@
+{
+  "grid": [
+    320,
+    180
+  ],
+  "backing": [
+    3360,
+    1890
+  ],
+  "warmup": 8,
+  "framesPerRun": 36,
+  "order": "AB BA AB BA AB",
+  "description": "OffscreenCanvas CPU time in Chromium, milliseconds; full sample includes changing sunlight and camera, rendering in Wasm and putting ImageData. Pixel comparisons include repeat, relight and same-context resize.",
+  "pixelChecks": 11,
+  "unchangedUploads": 0,
+  "results": [
+    [
+      {
+        "paintP50": 16.8,
+        "paintP95": 18,
+        "frameP50": 20.1,
+        "frameP95": 21.7
+      },
+      {
+        "paintP50": 14.5,
+        "paintP95": 17.7,
+        "frameP50": 18,
+        "frameP95": 20.9
+      },
+      {
+        "paintP50": 15,
+        "paintP95": 17.9,
+        "frameP50": 18.4,
+        "frameP95": 21.2
+      },
+      {
+        "paintP50": 14.5,
+        "paintP95": 17.8,
+        "frameP50": 18.1,
+        "frameP95": 21.2
+      },
+      {
+        "paintP50": 14.4,
+        "paintP95": 17,
+        "frameP50": 17.9,
+        "frameP95": 20.2
+      }
+    ],
+    [
+      {
+        "paintP50": 9.4,
+        "paintP95": 24.3,
+        "frameP50": 13.4,
+        "frameP95": 27.7
+      },
+      {
+        "paintP50": 8,
+        "paintP95": 13.3,
+        "frameP50": 12,
+        "frameP95": 16.9
+      },
+      {
+        "paintP50": 8.5,
+        "paintP95": 13.7,
+        "frameP50": 12.5,
+        "frameP95": 17.2
+      },
+      {
+        "paintP50": 8.5,
+        "paintP95": 14.5,
+        "frameP50": 12.4,
+        "frameP95": 18
+      },
+      {
+        "paintP50": 8.1,
+        "paintP95": 13.5,
+        "frameP50": 11.9,
+        "frameP95": 17
+      }
+    ]
+  ],
+  "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36"
+}
