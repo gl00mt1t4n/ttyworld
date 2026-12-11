@@ -1,5 +1,5 @@
-#ifndef GLYPH_WASM_MATH_H
-#define GLYPH_WASM_MATH_H
+#ifndef TTY_WASM_MATH_H
+#define TTY_WASM_MATH_H
 
 #define INFINITY __builtin_inf()
 #define isfinite __builtin_isfinite

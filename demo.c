@@ -1,28 +1,28 @@
-#include "glyphscape.h"
+#include "ttyworld.h"
 #include "mesh.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-static const GlyphVertex cube_vertices[] = {
+static const TtyVertex cube_vertices[] = {
     {-1,-1,-1}, {1,-1,-1}, {1,1,-1}, {-1,1,-1},
     {-1,-1, 1}, {1,-1, 1}, {1,1, 1}, {-1,1, 1},
 };
-static const GlyphTriangle cube_faces[] = {
+static const TtyTriangle cube_faces[] = {
     {0,1,2,'#'}, {0,2,3,'#'}, {4,5,6,'#'}, {4,6,7,'#'},
     {0,4,7,'+'}, {0,7,3,'+'}, {1,5,6,'+'}, {1,6,2,'+'},
     {0,1,5,'='}, {0,5,4,'='}, {3,2,6,'='}, {3,6,7,'='},
 };
-static const GlyphVertex wedge_vertices[] = {
+static const TtyVertex wedge_vertices[] = {
     {-1,-1,-1}, {1,-1,-1}, {1,1,-1}, {-1,-1,1}, {1,-1,1}, {1,1,1},
 };
-static const GlyphTriangle wedge_faces[] = {
+static const TtyTriangle wedge_faces[] = {
     {0,1,2,'#'}, {3,4,5,'#'}, {0,1,4,'='}, {0,4,3,'='},
     {1,2,5,'+'}, {1,5,4,'+'}, {0,2,5,'='}, {0,5,3,'='},
 };
 
-void benchmark(GlyphMesh mesh, int clear_only, const GlyphLights *lights);
+void benchmark(TtyMesh mesh, int clear_only, const TtyLights *lights);
 
 static ObjMesh *load_obj(const char *path) {
     FILE *file = fopen(path, "rb");
@@ -55,18 +55,18 @@ static ObjMesh *load_obj(const char *path) {
 }
 
 int main(int argc, char **argv) {
-    GlyphMesh mesh = {cube_vertices, cube_faces, sizeof cube_faces / sizeof *cube_faces};
+    TtyMesh mesh = {cube_vertices, cube_faces, sizeof cube_faces / sizeof *cube_faces};
     int bench = 0;
     int color = 0, lit = 0;
     const char *path = NULL;
-    GlyphLights lights = {.ambient = 0.08, .direct = 0.9, .sun = {-2,4,1}};
+    TtyLights lights = {.ambient = 0.08, .direct = 0.9, .sun = {-2,4,1}};
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--scene") && i + 1 < argc) {
             ++i;
             if (!strcmp(argv[i], "cube"))
-                mesh = (GlyphMesh){cube_vertices, cube_faces, sizeof cube_faces / sizeof *cube_faces};
+                mesh = (TtyMesh){cube_vertices, cube_faces, sizeof cube_faces / sizeof *cube_faces};
             else if (!strcmp(argv[i], "wedge"))
-                mesh = (GlyphMesh){wedge_vertices, wedge_faces, sizeof wedge_faces / sizeof *wedge_faces};
+                mesh = (TtyMesh){wedge_vertices, wedge_faces, sizeof wedge_faces / sizeof *wedge_faces};
             else goto usage;
         } else if (!strcmp(argv[i], "--bench")) bench = 1;
         else if (!strcmp(argv[i], "--bench-clear")) bench = 2;
@@ -77,27 +77,27 @@ int main(int argc, char **argv) {
             lit = 1;
             if (!strcmp(mode, "low")) lights.sun.y = 1;
             else if (!strcmp(mode, "night"))
-                lights = (GlyphLights){.ambient = 0.06, .lamp = {-2,2,-2}, .lamp_power = 6};
+                lights = (TtyLights){.ambient = 0.06, .lamp = {-2,2,-2}, .lamp_power = 6};
             else if (strcmp(mode, "high")) goto usage;
         } else goto usage;
     }
     lit |= color;
     ObjMesh *loaded = path ? load_obj(path) : NULL;
     if (path && !loaded) return 1;
-    if (loaded) mesh = (GlyphMesh){loaded->vertices, loaded->triangles, loaded->triangles_used};
-    GlyphVertex vertices[12];
-    GlyphTriangle faces[14];
+    if (loaded) mesh = (TtyMesh){loaded->vertices, loaded->triangles, loaded->triangles_used};
+    TtyVertex vertices[12];
+    TtyTriangle faces[14];
     if (lit && !loaded) {
         unsigned n = mesh.vertices == cube_vertices ? 8 : 6;
         memcpy(vertices, mesh.vertices, n * sizeof *vertices);
         memcpy(faces, mesh.triangles, mesh.count * sizeof *faces);
-        vertices[n] = (GlyphVertex){-5,-1,-4};
-        vertices[n+1] = (GlyphVertex){5,-1,-4};
-        vertices[n+2] = (GlyphVertex){5,-1,4};
-        vertices[n+3] = (GlyphVertex){-5,-1,4};
-        faces[mesh.count] = (GlyphTriangle){n,n+1,n+2,'.'};
-        faces[mesh.count+1] = (GlyphTriangle){n,n+2,n+3,'.'};
-        mesh = (GlyphMesh){vertices, faces, mesh.count + 2};
+        vertices[n] = (TtyVertex){-5,-1,-4};
+        vertices[n+1] = (TtyVertex){5,-1,-4};
+        vertices[n+2] = (TtyVertex){5,-1,4};
+        vertices[n+3] = (TtyVertex){-5,-1,4};
+        faces[mesh.count] = (TtyTriangle){n,n+1,n+2,'.'};
+        faces[mesh.count+1] = (TtyTriangle){n,n+2,n+3,'.'};
+        mesh = (TtyMesh){vertices, faces, mesh.count + 2};
     }
     if (bench) {
         benchmark(mesh, bench == 2, lit ? &lights : NULL);
@@ -107,18 +107,18 @@ int main(int argc, char **argv) {
     enum { width = 48, height = 20 };
     char glyphs[width * height];
     double depth[width * height];
-    GlyphFrame frame = {width, height, 0.5, glyphs, depth, NULL};
-    glyph_clear(frame);
-    GlyphRGB rgb[width * height];
-    GlyphView view = {.yaw = -0.48, .pitch = -0.6, .distance = lit && !loaded ? 7 : 3.6};
+    TtyFrame frame = {width, height, 0.5, glyphs, depth, NULL};
+    tty_clear(frame);
+    TtyRGB rgb[width * height];
+    TtyView view = {.yaw = -0.48, .pitch = -0.6, .distance = lit && !loaded ? 7 : 3.6};
     if (lit) {
         double depth_map[128 * 128];
-        GlyphSunPass sun;
+        TtySunPass sun;
         if (lights.direct > 0)
-            sun = glyph_shadow(mesh, lights.sun, (GlyphShadow){depth_map,128,7});
-        glyph_light(frame, mesh, view, lights, lights.direct > 0 ? &sun : NULL,
+            sun = tty_shadow(mesh, lights.sun, (TtyShadow){depth_map,128,7});
+        tty_light(frame, mesh, view, lights, lights.direct > 0 ? &sun : NULL,
                     color ? rgb : NULL);
-    } else glyph_draw(frame, mesh, view);
+    } else tty_draw(frame, mesh, view);
     free(loaded);
     for (int y = 0; y < height; ++y) {
         if (!color) fwrite(glyphs + y * width, 1, width, stdout);
@@ -136,6 +136,6 @@ int main(int argc, char **argv) {
     }
     return fflush(stdout) == EOF;
 usage:
-    fputs("usage: glyphscape [--scene cube|wedge | --obj PATH] [--sun high|low|night] [--color] [--bench|--bench-clear]\n", stderr);
+    fputs("usage: ttyworld [--scene cube|wedge | --obj PATH] [--sun high|low|night] [--color] [--bench|--bench-clear]\n", stderr);
     return 2;
 }

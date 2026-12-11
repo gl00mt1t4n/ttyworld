@@ -11,7 +11,7 @@ const version = '152.0.7977.82';
 const viewport = {width: 1333, height: 639, deviceScaleFactor: 1, mobile: false};
 const chrome = process.env.CHROMIUM ?? '/opt/google/chrome/chrome';
 const origin = process.env.BENCH_URL ?? 'http://127.0.0.1:8051/';
-const out = process.env.BENCH_OUT ?? '/tmp/glyphscape-bench';
+const out = process.env.BENCH_OUT ?? '/tmp/ttyworld-bench';
 const warmup = 20, frames = 120;
 const smoke = process.argv.includes('--smoke');
 function checkFrames(scene, texts, expected) {
@@ -40,7 +40,7 @@ function stats(values) {
   return {p50: values[Math.ceil(values.length * .50)-1], p95: values[Math.ceil(values.length * .95)-1]};
 }
 
-const dir = await mkdtemp(join(tmpdir(), 'glyphscape-chrome-'));
+const dir = await mkdtemp(join(tmpdir(), 'ttyworld-chrome-'));
 const child = spawn(chrome, ['--headless', '--no-first-run', '--no-default-browser-check',
   '--no-proxy-server', '--remote-debugging-port=0', `--user-data-dir=${dir}`, 'about:blank'], {stdio: 'ignore'});
 let spawnError;
@@ -93,13 +93,13 @@ try {
   const results = [];
   for (const [index, {scene, asciiSha256}] of routes.entries()) {
     const path = paths[index];
-    const {identifier} = await send('Page.addScriptToEvaluateOnNewDocument', {source: `globalThis.glyphscapeProbe={scene:${JSON.stringify(scene)}}`});
+    const {identifier} = await send('Page.addScriptToEvaluateOnNewDocument', {source: `globalThis.ttyworldProbe={scene:${JSON.stringify(scene)}}`});
     const navigation = await send('Page.navigate', {url: origin});
     assert(!navigation.errorText, `${origin}: ${navigation.errorText}`);
     let ready;
     for (let i = 0; i < 100 && !ready; i++) {
       ready = await run(() => {
-        const p = globalThis.glyphscapeProbe;
+        const p = globalThis.ttyworldProbe;
         if (p?.failure) throw Error(p.failure);
         return Boolean(p?.draw && /[/|\\-]/.test(document.querySelector('#view').textContent));
       }).catch(error => {
@@ -110,25 +110,25 @@ try {
     }
     if (!ready) {
       const state = await run(() => ({url: location.href, status: document.querySelector('#status')?.textContent,
-        probe: Boolean(globalThis.glyphscapeProbe), chars: document.querySelector('#view')?.textContent.length}));
+        probe: Boolean(globalThis.ttyworldProbe), chars: document.querySelector('#view')?.textContent.length}));
       throw new Error(`no first frame for ${scene}: ${JSON.stringify(state)}`);
     }
     await send('Page.removeScriptToEvaluateOnNewDocument', {identifier});
     const indices = [0, warmup, path.length - 1];
     if (smoke) {
-      const texts = await run(poses => poses.map(globalThis.glyphscapeProbe.draw), indices.map(i => path[i]));
+      const texts = await run(poses => poses.map(globalThis.ttyworldProbe.draw), indices.map(i => path[i]));
       checkFrames(scene, texts, asciiSha256);
       console.log(`PASS: ${scene} ASCII checkpoints`);
       continue;
     }
     const cold = await run(() => {
-      const {asset, renderer, firstFrameMs} = globalThis.glyphscapeProbe;
+      const {asset, renderer, firstFrameMs} = globalThis.ttyworldProbe;
       const entries = [...performance.getEntriesByType('navigation'), ...performance.getEntriesByType('resource')];
       return {asset, renderer, firstFrameMs, transferredBytes: entries.reduce((n,e) => n+e.transferSize, 0)};
     });
     assert(cold.firstFrameMs > 0 && cold.transferredBytes > 0);
     const replay = async measured => run(async (path, warmup, measured, indices) => {
-      const p = globalThis.glyphscapeProbe, elapsed = [], rows = [], checkpoints = [];
+      const p = globalThis.ttyworldProbe, elapsed = [], rows = [], checkpoints = [];
       for (let i = 0; i < path.length; i++) {
         await new Promise(resolve => requestAnimationFrame(resolve));
         p.record = measured && i >= warmup ? value => rows.push(value) : undefined;
@@ -174,8 +174,8 @@ try {
   if (!smoke) {
     const failed = results.some(r => r.pairs.map(p => p.overheadP95Ms).sort((a,b) => a-b)[2] > 1);
     await writeFile(`${out}.json`, JSON.stringify({schemaVersion: 1, browser, os: release(), arch: arch(), cpu: cpus()[0].model,
-      viewport, grid: [120,40], wasmHash: hash(await readFile('web/glyphscape.wasm')),
-      buildRecipe: (await readFile('Makefile','utf8')).split('web/glyphscape.wasm:').at(-1).trim(), failures: failed ? ['instrumentation overhead'] : [], results}, null, 2));
+      viewport, grid: [120,40], wasmHash: hash(await readFile('web/ttyworld.wasm')),
+      buildRecipe: (await readFile('Makefile','utf8')).split('web/ttyworld.wasm:').at(-1).trim(), failures: failed ? ['instrumentation overhead'] : [], results}, null, 2));
     console.log(`${out}.json`);
     assert(!failed, 'median paired p95 overhead exceeds 1 ms');
   }

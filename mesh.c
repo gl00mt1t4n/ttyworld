@@ -74,12 +74,12 @@ size_t obj_parse(ObjMesh *mesh, const char *text, size_t size) {
         Span kind = word(&line);
         if (equals(kind, "v")) {
             if (nv == OBJ_ITEMS) return line_no;
-            GlyphVertex *v = &mesh->vertices[nv++];
+            TtyVertex *v = &mesh->vertices[nv++];
             if (!number(word(&line), &v->x) || !number(word(&line), &v->y) ||
                 !number(word(&line), &v->z) || !equals(word(&line), "")) return line_no;
         } else if (equals(kind, "f")) {
             if (nt == OBJ_ITEMS) return line_no;
-            GlyphTriangle *t = &mesh->triangles[nt++];
+            TtyTriangle *t = &mesh->triangles[nt++];
             if (!index_for(word(&line), nv, &t->a) || !index_for(word(&line), nv, &t->b) ||
                 !index_for(word(&line), nv, &t->c) || !equals(word(&line), "")) return line_no;
             t->glyph = '#';
@@ -95,17 +95,17 @@ size_t obj_parse(ObjMesh *mesh, const char *text, size_t size) {
 }
 
 void obj_center(ObjMesh *mesh) {
-    GlyphVertex lo = mesh->vertices[0], hi = lo;
+    TtyVertex lo = mesh->vertices[0], hi = lo;
     for (size_t i = 1; i < mesh->vertices_used; ++i) {
-        GlyphVertex v = mesh->vertices[i];
-        lo = (GlyphVertex){fmin(lo.x,v.x), fmin(lo.y,v.y), fmin(lo.z,v.z)};
-        hi = (GlyphVertex){fmax(hi.x,v.x), fmax(hi.y,v.y), fmax(hi.z,v.z)};
+        TtyVertex v = mesh->vertices[i];
+        lo = (TtyVertex){fmin(lo.x,v.x), fmin(lo.y,v.y), fmin(lo.z,v.z)};
+        hi = (TtyVertex){fmax(hi.x,v.x), fmax(hi.y,v.y), fmax(hi.z,v.z)};
     }
     double extent = fmax(hi.x-lo.x, fmax(hi.y-lo.y, hi.z-lo.z));
     if (extent == 0) return;
     for (size_t i = 0; i < mesh->vertices_used; ++i) {
-        GlyphVertex v = mesh->vertices[i];
-        mesh->vertices[i] = (GlyphVertex){2*(v.x-(hi.x+lo.x)*.5)/extent,
+        TtyVertex v = mesh->vertices[i];
+        mesh->vertices[i] = (TtyVertex){2*(v.x-(hi.x+lo.x)*.5)/extent,
                                           2*(v.y-(hi.y+lo.y)*.5)/extent,
                                           2*(v.z-(hi.z+lo.z)*.5)/extent};
     }

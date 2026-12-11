@@ -1,14 +1,14 @@
-#ifndef GLYPH_MESH_H
-#define GLYPH_MESH_H
+#ifndef TTY_MESH_H
+#define TTY_MESH_H
 
-#include "glyphscape.h"
+#include "ttyworld.h"
 
 #define OBJ_BYTES (1024u * 1024u)
 #define OBJ_ITEMS 20000u
 
 typedef struct {
-    GlyphVertex vertices[OBJ_ITEMS];
-    GlyphTriangle triangles[OBJ_ITEMS];
+    TtyVertex vertices[OBJ_ITEMS];
+    TtyTriangle triangles[OBJ_ITEMS];
     size_t vertices_used, triangles_used;
 } ObjMesh;
 

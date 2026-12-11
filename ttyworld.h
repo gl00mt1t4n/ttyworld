@@ -1,53 +1,53 @@
-#ifndef GLYPHSCAPE_H
-#define GLYPHSCAPE_H
+#ifndef TTYWORLD_H
+#define TTYWORLD_H
 
 #include <stddef.h>
 
-typedef struct { double x, y, z; } GlyphVertex;
-typedef struct { unsigned a, b, c; char glyph; } GlyphTriangle;
+typedef struct { double x, y, z; } TtyVertex;
+typedef struct { unsigned a, b, c; char glyph; } TtyTriangle;
 typedef struct {
-    const GlyphVertex *vertices;
-    const GlyphTriangle *triangles;
+    const TtyVertex *vertices;
+    const TtyTriangle *triangles;
     size_t count;
-} GlyphMesh;
+} TtyMesh;
 typedef struct {
     int width, height;
     double cell_aspect; /* Cell width / height. */
     char *glyphs;
     double *depth;
     unsigned *faces; /* Optional triangle indices; read only where depth is nonzero. */
-} GlyphFrame;
+} TtyFrame;
 typedef struct {
     double yaw, pitch, distance;
-    GlyphVertex target; /* distance == 0 makes target the eye position. */
-} GlyphView;
+    TtyVertex target; /* distance == 0 makes target the eye position. */
+} TtyView;
 
 /* Buffers hold width * height cells. Dimensions and aspect are positive. */
-void glyph_clear(GlyphFrame frame);
+void tty_clear(TtyFrame frame);
 /* Input positions are finite; mesh indices refer to valid vertices. */
-void glyph_draw(GlyphFrame frame, GlyphMesh mesh, GlyphView view);
+void tty_draw(TtyFrame frame, TtyMesh mesh, TtyView view);
 
-typedef struct { unsigned char r, g, b; } GlyphRGB;
+typedef struct { unsigned char r, g, b; } TtyRGB;
 typedef struct {
-    GlyphVertex sun, lamp; /* Direction toward sun; position of lamp. */
+    TtyVertex sun, lamp; /* Direction toward sun; position of lamp. */
     double ambient, direct, lamp_power; /* Nonnegative. */
     const char *glyph_ramp; /* Optional 256-entry brightness lookup. */
-} GlyphLights;
+} TtyLights;
 typedef struct {
     double *depth; /* Caller-owned size * size cells. */
     int size;
     double extent; /* Half-width of the light view centered at world origin. */
-} GlyphShadow;
+} TtyShadow;
 typedef struct {
-    GlyphShadow map;
-    GlyphVertex right, up, sun;
-} GlyphSunPass;
+    TtyShadow map;
+    TtyVertex right, up, sun;
+} TtySunPass;
 
 /* Nonzero sun direction and positive shadow size and extent. */
-GlyphSunPass glyph_shadow(GlyphMesh mesh, GlyphVertex sun, GlyphShadow map);
+TtySunPass tty_shadow(TtyMesh mesh, TtyVertex sun, TtyShadow map);
 /* Shadow pass and width * height RGB buffer are independently optional.
    RGB is written only for occupied cells. */
-void glyph_light(GlyphFrame frame, GlyphMesh mesh, GlyphView view,
-                 GlyphLights lights, const GlyphSunPass *shadow, GlyphRGB *rgb);
+void tty_light(TtyFrame frame, TtyMesh mesh, TtyView view,
+               TtyLights lights, const TtySunPass *shadow, TtyRGB *rgb);
 
 #endif

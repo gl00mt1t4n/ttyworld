@@ -1,5 +1,5 @@
 *.o
-/glyphscape
+/ttyworld
 /test_mesh
 /test_renderer
-/web/glyphscape.wasm
+/web/ttyworld.wasm

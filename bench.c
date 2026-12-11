@@ -1,5 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
-#include "glyphscape.h"
+#include "ttyworld.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,26 +19,26 @@ static int compare(const void *a, const void *b) {
     return (x > y) - (x < y);
 }
 
-static void measure(GlyphMesh mesh, int clear_only, const GlyphLights *lights, int shadows) {
+static void measure(TtyMesh mesh, int clear_only, const TtyLights *lights, int shadows) {
     enum { width = 160, height = 90, samples = 120, warmup = 20 };
     char glyphs[width * height];
     double depth[width * height], times[samples];
     double shadow_depth[128 * 128], shadow_times[samples];
-    GlyphFrame frame = {width, height, 0.5, glyphs, depth, NULL};
+    TtyFrame frame = {width, height, 0.5, glyphs, depth, NULL};
     for (int i = -warmup; i < samples; ++i) {
-        GlyphView view = {.yaw = 0.03 * i, .pitch = 0.32, .distance = 4.5};
+        TtyView view = {.yaw = 0.03 * i, .pitch = 0.32, .distance = 4.5};
         double start = now_ms();
-        glyph_clear(frame);
-        GlyphSunPass sun;
+        tty_clear(frame);
+        TtySunPass sun;
         double shadow_elapsed = 0;
         if (shadows) {
             double shadow_start = now_ms();
-            sun = glyph_shadow(mesh, lights->sun, (GlyphShadow){shadow_depth,128,7});
+            sun = tty_shadow(mesh, lights->sun, (TtyShadow){shadow_depth,128,7});
             shadow_elapsed = now_ms() - shadow_start;
         }
         if (!clear_only) {
-            if (lights) glyph_light(frame, mesh, view, *lights, shadows ? &sun : NULL, NULL);
-            else glyph_draw(frame, mesh, view);
+            if (lights) tty_light(frame, mesh, view, *lights, shadows ? &sun : NULL, NULL);
+            else tty_draw(frame, mesh, view);
         }
         double elapsed = now_ms() - start;
         if (i >= 0) {
@@ -57,7 +57,7 @@ static void measure(GlyphMesh mesh, int clear_only, const GlyphLights *lights, i
     }
 }
 
-void benchmark(GlyphMesh mesh, int clear_only, const GlyphLights *lights) {
+void benchmark(TtyMesh mesh, int clear_only, const TtyLights *lights) {
     measure(mesh, clear_only, clear_only ? NULL : lights, 0);
     if (!clear_only && lights && lights->direct > 0) measure(mesh, 0, lights, 1);
 }

@@ -11,12 +11,12 @@ const keysHelp = document.querySelector('#keys');
 const lineHeight = 16;
 let floor;
 
-const probe = globalThis.glyphscapeProbe;
+const probe = globalThis.ttyworldProbe;
 const now = () => performance.now();
 
 async function openRenderer() {
   const start = probe && now();
-  const response = await fetch(new URL('glyphscape.wasm', import.meta.url));
+  const response = await fetch(new URL('ttyworld.wasm', import.meta.url));
   if (!response.ok) throw new Error(`Renderer HTTP ${response.status}`);
   const bytes = await response.arrayBuffer();
   const fetched = probe && now();
@@ -137,7 +137,7 @@ async function choose(name, localFile) {
       reservedWasmPages: wasm.memory.buffer.byteLength / 65536,
     };
     scene.value = name;
-    document.title = `Glyphscape / ${scene.selectedOptions[0].text}`;
+    document.title = `ttyworld / ${scene.selectedOptions[0].text}`;
     resetView();
     status.textContent = localFile ? `Loaded ${localFile.name}` : `Viewing ${scene.selectedOptions[0].text}`;
   } catch (error) {

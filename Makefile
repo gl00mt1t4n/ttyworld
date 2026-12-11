@@ -1,15 +1,15 @@
 CFLAGS ?= -O2 -std=c17 -Wall -Wextra -Wpedantic
 LDLIBS += -lm
 
-.PHONY: all test web serve bench-browser smoke-browser
-all: glyphscape
+.PHONY: all test web serve bench-browser smoke-browser clean
+all: ttyworld
 
-glyphscape: glyphscape.o demo.o bench.o mesh.o
+ttyworld: ttyworld.o demo.o bench.o mesh.o
 	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
 
-glyphscape.o demo.o bench.o test_renderer.o: glyphscape.h
+ttyworld.o demo.o bench.o test_renderer.o: ttyworld.h
 
-test_renderer: glyphscape.o test_renderer.o
+test_renderer: ttyworld.o test_renderer.o
 	$(CC) $(LDFLAGS) $^ -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc $(LDLIBS) -o $@
 
 mesh.o demo.o test_mesh.o: mesh.h
@@ -22,7 +22,7 @@ test: test_renderer test_mesh
 	./test_mesh
 
 WASM_CC ?= clang
-web: web/glyphscape.wasm
+web: web/ttyworld.wasm
 
 PORT ?= 8046
 serve: web
@@ -33,7 +33,10 @@ bench-browser smoke-browser: web
 	pid=$$!; trap 'kill $$pid 2>/dev/null || :' EXIT; \
 	BENCH_URL=http://127.0.0.1:8052/ node tools/bench/browser.mjs $(if $(filter smoke-browser,$@),--smoke)
 
-web/glyphscape.wasm: web/viewer.c glyphscape.c glyphscape.h mesh.c mesh.h web/freestanding/math.h web/freestanding/string.h
+web/ttyworld.wasm: web/viewer.c ttyworld.c ttyworld.h mesh.c mesh.h web/freestanding/math.h web/freestanding/string.h
 	$(WASM_CC) --target=wasm32 -O2 -std=c17 -ffreestanding -fno-math-errno -ffp-contract=off \
 		-Iweb/freestanding -nostdlib -Wl,--no-entry,--allow-undefined,--strip-all \
-		web/viewer.c glyphscape.c mesh.c -o $@
+		web/viewer.c ttyworld.c mesh.c -o $@
+
+clean:
+	rm -f *.o ttyworld test_renderer test_mesh web/ttyworld.wasm
