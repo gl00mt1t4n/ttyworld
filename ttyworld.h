@@ -78,4 +78,31 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
                        TtySubBuffer sub, TtyRGB *fg_rgb, TtyRGB *bg_rgb,
                        const TtyShapeOptions *opts);
 
+/* Screen-space depth & atmosphere post-processing (PR-8). */
+typedef struct {
+    float *bloom_r; /* Caller-owned width * height scratch buffers for bloom. */
+    float *bloom_g;
+    float *bloom_b;
+} TtyPostBuffer;
+
+typedef struct {
+    int enable_ssao;       /* 1: depth-buffer ambient occlusion in crevices. */
+    int enable_fog;        /* 1: distance fog + vertical sky gradient. */
+    int enable_bloom;      /* 1: bright highlight glow + halo glyphs. */
+    float ssao_strength;   /* [0, 1], e.g. 0.55 */
+    float ssao_radius;     /* World-space depth radius, e.g. 0.45 */
+    float fog_start;       /* Distance where fog begins. */
+    float fog_end;         /* Distance where fog reaches full strength. */
+    TtyRGB sky_top;        /* Sky color at top of frame. */
+    TtyRGB sky_horizon;    /* Sky / fog color at horizon. */
+    int sky_stars;         /* 1: sparse star/atmosphere glyphs in empty sky. */
+    float bloom_threshold; /* Luminance cutoff [0, 1], e.g. 0.72 */
+    float bloom_intensity; /* Halo glow gain, e.g. 0.55 */
+} TtyPostOptions;
+
+/* Pure screen-space SSAO, distance fog, sky gradient, and ASCII bloom.
+   Operates in-place on frame.glyphs, fg_rgb, bg_rgb using caller-owned scratch. */
+void tty_postprocess(TtyFrame frame, TtyRGB *fg_rgb, TtyRGB *bg_rgb,
+                     TtyPostBuffer scratch, const TtyPostOptions *opts);
+
 #endif

@@ -58,7 +58,7 @@ static ObjMesh *load_obj(const char *path) {
 int main(int argc, char **argv) {
     TtyMesh mesh = {cube_vertices, cube_faces, sizeof cube_faces / sizeof *cube_faces};
     int bench = 0;
-    int color = 0, lit = 0, shaped = 0;
+    int color = 0, lit = 0, shaped = 0, atmo = 0, sun_preset = 0;
     int width = 48, height = 20;
     const char *path = NULL;
     TtyLights lights = {.ambient = 0.08, .direct = 0.9, .sun = {-2,4,1}};
@@ -75,6 +75,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--obj") && i + 1 < argc) path = argv[++i];
         else if (!strcmp(argv[i], "--color")) color = 1;
         else if (!strcmp(argv[i], "--shaped")) shaped = 1;
+        else if (!strcmp(argv[i], "--atmo")) atmo = 1;
         else if (!strcmp(argv[i], "--width") && i + 1 < argc) {
             width = atoi(argv[++i]);
             if (width <= 0 || width > 320) goto usage;
@@ -84,10 +85,11 @@ int main(int argc, char **argv) {
         } else if (!strcmp(argv[i], "--sun") && i + 1 < argc) {
             const char *mode = argv[++i];
             lit = 1;
-            if (!strcmp(mode, "low")) lights.sun.y = 1;
-            else if (!strcmp(mode, "night"))
+            if (!strcmp(mode, "low")) { lights.sun.y = 1; sun_preset = 1; }
+            else if (!strcmp(mode, "night")) {
                 lights = (TtyLights){.ambient = 0.06, .lamp = {-2,2,-2}, .lamp_power = 6};
-            else if (strcmp(mode, "high")) goto usage;
+                sun_preset = 2;
+            } else if (strcmp(mode, "high")) goto usage;
         } else goto usage;
     }
     lit |= color | shaped;
@@ -144,6 +146,29 @@ int main(int argc, char **argv) {
         TtyShapeOptions opts = {.dual_color = color, .crease_boost = 1, .bg_color = {0, 0, 0}};
         tty_render_shaped(frame, mesh, view, lights, lights.direct > 0 ? &sun : NULL,
                           sub, color ? rgb : NULL, color ? bg_rgb : NULL, &opts);
+        if (atmo) {
+            float *br = malloc(count * sizeof *br);
+            float *bgc = malloc(count * sizeof *bgc);
+            float *bb = malloc(count * sizeof *bb);
+            if (br && bgc && bb) {
+                TtyPostBuffer pbuf = {br, bgc, bb};
+                TtyPostOptions popts = {
+                    .enable_ssao = 1, .enable_fog = 1, .enable_bloom = 1,
+                    .ssao_strength = 0.55f, .ssao_radius = 0.45f,
+                    .fog_start = 4.0f, .fog_end = 16.0f,
+                    .sky_top = sun_preset == 2 ? (TtyRGB){4, 8, 22}
+                             : sun_preset == 1 ? (TtyRGB){38, 24, 52}
+                                               : (TtyRGB){18, 36, 68},
+                    .sky_horizon = sun_preset == 2 ? (TtyRGB){14, 20, 42}
+                                 : sun_preset == 1 ? (TtyRGB){165, 92, 54}
+                                                   : (TtyRGB){92, 128, 168},
+                    .sky_stars = (sun_preset == 2),
+                    .bloom_threshold = 0.72f, .bloom_intensity = 0.55f,
+                };
+                tty_postprocess(frame, color ? rgb : NULL, color ? bg_rgb : NULL, pbuf, &popts);
+            }
+            free(br); free(bgc); free(bb);
+        }
         free(sub_depth);
         free(sub_faces);
         free(sub_rgb);
@@ -187,6 +212,6 @@ int main(int argc, char **argv) {
     free(bg_rgb);
     return fflush(stdout) == EOF;
 usage:
-    fputs("usage: ttyworld [--scene cube|wedge | --obj PATH] [--sun high|low|night] [--color] [--shaped] [--width W] [--height H] [--bench|--bench-clear]\n", stderr);
+    fputs("usage: ttyworld [--scene cube|wedge | --obj PATH] [--sun high|low|night] [--color] [--shaped] [--atmo] [--width W] [--height H] [--bench|--bench-clear]\n", stderr);
     return 2;
 }

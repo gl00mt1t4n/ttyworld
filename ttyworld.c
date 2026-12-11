@@ -557,3 +557,200 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
     }
     tty_solve_shapes(frame, sbuf, fg_rgb, bg_rgb, opts);
 }
+
+static inline TtyRGB lerp_rgb(TtyRGB a, TtyRGB b, float t) {
+    float inv = 1.0f - t;
+    return (TtyRGB){
+        (unsigned char)(a.r * inv + b.r * t + 0.5f),
+        (unsigned char)(a.g * inv + b.g * t + 0.5f),
+        (unsigned char)(a.b * inv + b.b * t + 0.5f),
+    };
+}
+
+static inline TtyRGB scale_rgb(TtyRGB c, float s) {
+    return (TtyRGB){
+        (unsigned char)(clamp01(c.r * (1.0f / 255.0f) * s) * 255.0f + 0.5f),
+        (unsigned char)(clamp01(c.g * (1.0f / 255.0f) * s) * 255.0f + 0.5f),
+        (unsigned char)(clamp01(c.b * (1.0f / 255.0f) * s) * 255.0f + 0.5f),
+    };
+}
+
+static inline unsigned cell_hash(int x, int y) {
+    unsigned h = (unsigned)x * 374761393u + (unsigned)y * 668265263u;
+    h = (h ^ (h >> 13)) * 1274126177u;
+    return h ^ (h >> 16);
+}
+
+void tty_postprocess(TtyFrame frame, TtyRGB *fg_rgb, TtyRGB *bg_rgb,
+                     TtyPostBuffer scratch, const TtyPostOptions *opts) {
+    if (!opts) return;
+    const int width = frame.width, height = frame.height;
+    if (width <= 0 || height <= 0 || !frame.depth) return;
+    const size_t count = (size_t)width * (size_t)height;
+
+    /* 1. Depth-buffer SSAO: darken recessed corners and crevices. */
+    if (opts->enable_ssao && opts->ssao_strength > 0.0f && (fg_rgb || bg_rgb)) {
+        static const int ox[8] = {-1, 1, 0, 0, -2, 2, -1, 1};
+        static const int oy[8] = {0, 0, -1, 1, 0, 0, -1, 1};
+        const float radius = opts->ssao_radius > 1e-4f ? opts->ssao_radius : 0.45f;
+        const float inv_radius = 1.0f / radius;
+        const float strength = clamp01(opts->ssao_strength);
+
+        for (int y = 0; y < height; ++y) {
+            for (int x = 0; x < width; ++x) {
+                const size_t i = (size_t)y * (size_t)width + (size_t)x;
+                const double d = frame.depth[i];
+                if (d <= 0.0) continue;
+                const float z = (float)(1.0 / d);
+                float occ = 0.0f;
+                int samples = 0;
+                for (int k = 0; k < 8; ++k) {
+                    int nx = x + ox[k], ny = y + oy[k];
+                    if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
+                    double nd = frame.depth[(size_t)ny * (size_t)width + (size_t)nx];
+                    if (nd <= 0.0) continue;
+                    ++samples;
+                    if (nd > d) {
+                        float dz = z - (float)(1.0 / nd);
+                        if (dz > 0.015f && dz < radius) {
+                            float w = 1.0f - dz * inv_radius;
+                            occ += w * (dz * inv_radius * 2.5f > 1.0f ? 1.0f : dz * inv_radius * 2.5f);
+                        }
+                    }
+                }
+                if (samples > 0 && occ > 0.0f) {
+                    float ao = 1.0f - strength * clamp01(occ / (float)samples * 2.2f);
+                    if (ao < 0.25f) ao = 0.25f;
+                    if (fg_rgb) fg_rgb[i] = scale_rgb(fg_rgb[i], ao);
+                    if (bg_rgb) bg_rgb[i] = scale_rgb(bg_rgb[i], ao);
+                }
+            }
+        }
+    }
+
+    /* 2. Distance fog & vertical sky/horizon gradient. */
+    if (opts->enable_fog) {
+        const float fstart = opts->fog_start;
+        const float fend = opts->fog_end > fstart + 1e-3f ? opts->fog_end : fstart + 1.0f;
+        const float inv_span = 1.0f / (fend - fstart);
+        static const char atmo_glyphs[4] = {'`', '.', '\'', ':'};
+        const float inv_h = height > 1 ? 1.0f / (float)(height - 1) : 0.0f;
+
+        for (int y = 0; y < height; ++y) {
+            const float ty = (float)y * inv_h;
+            /* Smooth horizon ramp */
+            const float sky_t = ty * ty * (3.0f - 2.0f * ty);
+            const TtyRGB sky = lerp_rgb(opts->sky_top, opts->sky_horizon, sky_t);
+            const size_t row = (size_t)y * (size_t)width;
+            for (int x = 0; x < width; ++x) {
+                const size_t i = row + (size_t)x;
+                const double d = frame.depth[i];
+                if (d <= 0.0) {
+                    if (bg_rgb) bg_rgb[i] = sky;
+                    if (fg_rgb) fg_rgb[i] = sky;
+                    if (opts->sky_stars && frame.glyphs && ty < 0.65f) {
+                        unsigned h = cell_hash(x, y);
+                        if ((h & 127u) == 0u) {
+                            frame.glyphs[i] = (h & 256u) ? '.' : ((h & 512u) ? '\'' : '`');
+                            if (fg_rgb) {
+                                fg_rgb[i] = lerp_rgb(sky, (TtyRGB){220, 230, 255}, 0.65f);
+                            }
+                        }
+                    }
+                    continue;
+                }
+                const float dist = (float)(1.0 / d);
+                const float f = clamp01((dist - fstart) * inv_span);
+                if (f > 0.0f) {
+                    const TtyRGB fog_col = lerp_rgb(sky, opts->sky_horizon, 0.5f);
+                    if (fg_rgb) fg_rgb[i] = lerp_rgb(fg_rgb[i], fog_col, f);
+                    if (bg_rgb) bg_rgb[i] = lerp_rgb(bg_rgb[i], fog_col, f);
+                    if (frame.glyphs && f > 0.65f && frame.glyphs[i] != ' ') {
+                        int ai = (int)((1.0f - (f - 0.65f) * (1.0f / 0.35f)) * 3.0f + 0.5f);
+                        if (ai < 0) ai = 0;
+                        if (ai > 3) ai = 3;
+                        frame.glyphs[i] = atmo_glyphs[ai];
+                    }
+                }
+            }
+        }
+    }
+
+    /* 3. ASCII Bloom: threshold bright cells and spill warm glow + halo glyphs. */
+    if (opts->enable_bloom && opts->bloom_intensity > 0.0f &&
+        scratch.bloom_r && scratch.bloom_g && scratch.bloom_b && fg_rgb) {
+        const float thresh = clamp01(opts->bloom_threshold);
+        const float inv_over = thresh < 0.99f ? 1.0f / (1.0f - thresh) : 1.0f;
+        const float gain = opts->bloom_intensity;
+
+        /* Extract bright excess into caller-owned scratch buffers. */
+        for (size_t i = 0; i < count; ++i) {
+            if (frame.depth[i] <= 0.0) {
+                scratch.bloom_r[i] = scratch.bloom_g[i] = scratch.bloom_b[i] = 0.0f;
+                continue;
+            }
+            const TtyRGB c = fg_rgb[i];
+            const float r = c.r * (1.0f / 255.0f);
+            const float g = c.g * (1.0f / 255.0f);
+            const float b = c.b * (1.0f / 255.0f);
+            const float lum = 0.299f * r + 0.587f * g + 0.114f * b;
+            if (lum > thresh) {
+                float excess = (lum - thresh) * inv_over;
+                scratch.bloom_r[i] = r * excess;
+                scratch.bloom_g[i] = g * excess;
+                scratch.bloom_b[i] = b * excess;
+            } else {
+                scratch.bloom_r[i] = scratch.bloom_g[i] = scratch.bloom_b[i] = 0.0f;
+            }
+        }
+
+        /* 5x3 compact radial bloom spill (respecting 1:2 cell aspect). */
+        static const int bx[8] = {-1, 1, 0, 0, -2, 2, -1, 1};
+        static const int by[8] = {0, 0, -1, 1, 0, 0, -1, 1};
+        static const float bw[8] = {0.22f, 0.22f, 0.20f, 0.20f, 0.09f, 0.09f, 0.11f, 0.11f};
+        static const char halo_glyphs[4] = {'.', ':', '+', '*'};
+
+        for (int y = 0; y < height; ++y) {
+            const size_t row = (size_t)y * (size_t)width;
+            for (int x = 0; x < width; ++x) {
+                const size_t i = row + (size_t)x;
+                float ar = 0.0f, ag = 0.0f, ab = 0.0f;
+                for (int k = 0; k < 8; ++k) {
+                    int nx = x + bx[k], ny = y + by[k];
+                    if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
+                    size_t ni = (size_t)ny * (size_t)width + (size_t)nx;
+                    float br = scratch.bloom_r[ni];
+                    float bgc = scratch.bloom_g[ni];
+                    float bb = scratch.bloom_b[ni];
+                    if (br > 0.0f || bgc > 0.0f || bb > 0.0f) {
+                        float w = bw[k];
+                        ar += br * w;
+                        ag += bgc * w;
+                        ab += bb * w;
+                    }
+                }
+                const float energy = 0.299f * ar + 0.587f * ag + 0.114f * ab;
+                if (energy <= 0.02f) continue;
+
+                ar *= gain;
+                ag *= gain;
+                ab *= gain;
+                const TtyRGB f0 = fg_rgb[i];
+                fg_rgb[i] = to_rgb(f0.r * (1.0f / 255.0f) + ar,
+                                   f0.g * (1.0f / 255.0f) + ag,
+                                   f0.b * (1.0f / 255.0f) + ab);
+                if (bg_rgb) {
+                    const TtyRGB b0 = bg_rgb[i];
+                    bg_rgb[i] = to_rgb(b0.r * (1.0f / 255.0f) + ar * 0.35f,
+                                       b0.g * (1.0f / 255.0f) + ag * 0.35f,
+                                       b0.b * (1.0f / 255.0f) + ab * 0.35f);
+                }
+                if (frame.glyphs && frame.depth[i] <= 0.0 && frame.glyphs[i] == ' ' && energy > 0.06f) {
+                    int hi = (int)(clamp01((energy - 0.06f) * 3.5f) * 3.0f + 0.5f);
+                    if (hi > 3) hi = 3;
+                    frame.glyphs[i] = halo_glyphs[hi];
+                }
+            }
+        }
+    }
+}

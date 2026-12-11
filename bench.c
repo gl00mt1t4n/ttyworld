@@ -74,11 +74,20 @@ void benchmark_shaped(TtyMesh mesh, const TtyLights *lights, int dual_color) {
     static unsigned sub_faces[sw * sh];
     static TtyRGB sub_rgb[sw * sh];
     static double shadow_depth[128 * 128];
-    double total_t[samples], raster_t[samples], solve_t[samples], shadow_t[samples];
+    static float bloom_r[width * height], bloom_g[width * height], bloom_b[width * height];
+    double total_t[samples], raster_t[samples], solve_t[samples], shadow_t[samples], post_t[samples];
 
     TtyFrame frame = {width, height, 0.5, glyphs, depth, NULL};
     TtySubBuffer sub = {sub_depth, sub_faces, sub_rgb};
+    TtyPostBuffer pbuf = {bloom_r, bloom_g, bloom_b};
     TtyShapeOptions opts = {.dual_color = dual_color, .crease_boost = 1, .bg_color = {0, 0, 0}};
+    TtyPostOptions popts = {
+        .enable_ssao = 1, .enable_fog = 1, .enable_bloom = 1,
+        .ssao_strength = 0.55f, .ssao_radius = 0.45f,
+        .fog_start = 4.0f, .fog_end = 18.0f,
+        .sky_top = {14, 24, 44}, .sky_horizon = {64, 86, 118},
+        .bloom_threshold = 0.72f, .bloom_intensity = 0.55f,
+    };
     TtyLights l = lights ? *lights : (TtyLights){.ambient = 0.08, .direct = 0.9, .sun = {-2, 4, 1}};
     int use_shadow = l.direct > 0;
 
@@ -105,6 +114,10 @@ void benchmark_shaped(TtyMesh mesh, const TtyLights *lights, int dual_color) {
         double m0 = now_ms();
         tty_solve_shapes(frame, sub, fg, dual_color ? bg : NULL, &opts);
         double m_ms = now_ms() - m0;
+
+        double p0 = now_ms();
+        tty_postprocess(frame, fg, dual_color ? bg : NULL, pbuf, &popts);
+        double p_ms = now_ms() - p0;
         double tot = now_ms() - t0;
 
         if (i >= 0) {
@@ -112,6 +125,7 @@ void benchmark_shaped(TtyMesh mesh, const TtyLights *lights, int dual_color) {
             raster_t[i] = r_ms;
             solve_t[i] = m_ms;
             shadow_t[i] = sh_ms;
+            post_t[i] = p_ms;
         }
     }
     printf("shaped (%s) %dx%d, %zu triangles: p95 %.3f ms (%d samples)\n",
@@ -119,6 +133,7 @@ void benchmark_shaped(TtyMesh mesh, const TtyLights *lights, int dual_color) {
            p95(total_t, samples), samples);
     printf("  sub-cell raster %dx%d: p95 %.3f ms\n", sw, sh, p95(raster_t, samples));
     printf("  shape solve %dx%d:     p95 %.3f ms\n", width, height, p95(solve_t, samples));
+    printf("  postprocess (PR-8):    p95 %.3f ms\n", p95(post_t, samples));
     if (use_shadow)
         printf("  128x128 shadow pass:   p95 %.3f ms\n", p95(shadow_t, samples));
 }

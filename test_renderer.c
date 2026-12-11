@@ -177,7 +177,70 @@ int main(void) {
         assert(f.glyphs[0] == ' ' && f.depth[0] == 0.0);
     }
 
+    /* PR-8: Screen-space SSAO, distance fog, sky gradient, and ASCII bloom (zero allocs). */
+    {
+        char pg[25];
+        double pd[25];
+        TtyRGB pfg[25], pbg[25];
+        float br[25], bgc[25], bb[25];
+        TtyFrame pf = {5, 5, 0.5, pg, pd, NULL};
+        TtyPostBuffer pbuf = {br, bgc, bb};
+
+        /* 1. SSAO: recessed center cell (z=2.0) surrounded by closer wall (z=1.7) darkens vs flat plane. */
+        for (int i = 0; i < 25; ++i) {
+            pg[i] = '#';
+            pd[i] = 1.0 / 2.0;
+            pfg[i] = (TtyRGB){200, 200, 200};
+            pbg[i] = (TtyRGB){160, 160, 160};
+        }
+        TtyPostOptions ssao_opts = {
+            .enable_ssao = 1, .ssao_strength = 0.7f, .ssao_radius = 0.6f,
+        };
+        tty_postprocess(pf, pfg, pbg, pbuf, &ssao_opts);
+        unsigned flat_r = pfg[12].r;
+        assert(flat_r == 200);
+
+        /* Surround center (2,2) with closer neighbors (z=1.7 -> depth=1/1.7). */
+        pd[1 * 5 + 2] = pd[3 * 5 + 2] = pd[2 * 5 + 1] = pd[2 * 5 + 3] = 1.0 / 1.7;
+        tty_postprocess(pf, pfg, pbg, pbuf, &ssao_opts);
+        assert(pfg[12].r < flat_r && pbg[12].r < 160);
+
+        /* 2. Distance fog: monotonic attenuation toward fog color with distance. */
+        for (int i = 0; i < 25; ++i) {
+            pg[i] = '#';
+            pd[i] = 0.0;
+            pfg[i] = (TtyRGB){240, 240, 240};
+            pbg[i] = (TtyRGB){200, 200, 200};
+        }
+        pd[10] = 1.0 / 2.0;  /* near */
+        pd[11] = 1.0 / 6.0;  /* mid */
+        pd[12] = 1.0 / 10.0; /* far */
+        TtyPostOptions fog_opts = {
+            .enable_fog = 1, .fog_start = 2.0f, .fog_end = 10.0f,
+            .sky_top = {10, 20, 40}, .sky_horizon = {20, 40, 80},
+        };
+        tty_postprocess(pf, pfg, pbg, pbuf, &fog_opts);
+        assert(pfg[10].r > pfg[11].r && pfg[11].r > pfg[12].r);
+        assert(pbg[0].b == 40 && pbg[24].b == 80); /* sky gradient top -> horizon */
+
+        /* 3. ASCII bloom: bright center spills non-zero glow and halo glyph to adjacent dark cell. */
+        for (int i = 0; i < 25; ++i) {
+            pg[i] = ' ';
+            pd[i] = 0.0;
+            pfg[i] = (TtyRGB){0, 0, 0};
+            pbg[i] = (TtyRGB){0, 0, 0};
+        }
+        pg[12] = '@';
+        pd[12] = 1.0;
+        pfg[12] = (TtyRGB){255, 240, 200};
+        TtyPostOptions bloom_opts = {
+            .enable_bloom = 1, .bloom_threshold = 0.6f, .bloom_intensity = 0.8f,
+        };
+        tty_postprocess(pf, pfg, pbg, pbuf, &bloom_opts);
+        assert(pfg[13].r > 0 && pg[13] != ' ');
+    }
+
     rendering = 0;
     assert(cells[0] == '!' && cells[65] == '!' && depths[0] == -1 && depths[65] == -1);
-    puts("PASS: depth, shared edges, clipping, bounds, sun shadows, night lamp, shape matching, FG/BG color, and no heap calls");
+    puts("PASS: depth, shared edges, clipping, bounds, sun shadows, night lamp, shape matching, FG/BG color, SSAO/fog/bloom, and no heap calls");
 }

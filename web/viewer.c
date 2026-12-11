@@ -17,6 +17,9 @@ static char out_glyphs[out_cells];
 static double out_depth[out_cells];
 static TtyRGB out_fg[out_cells];
 static TtyRGB out_bg[out_cells];
+static float bloom_r[out_cells];
+static float bloom_g[out_cells];
+static float bloom_b[out_cells];
 static double shadow_depth[128 * 128];
 static ObjMesh models[2];
 static double model_extent[2] = {7.0, 7.0};
@@ -86,7 +89,7 @@ EXPORT(render) void render(int width, int height, double aspect, double yaw, dou
 EXPORT(render_shaped) void render_shaped(int cols, int rows, double aspect,
                                          double yaw, double pitch, double distance,
                                          double x, double y, double z,
-                                         double sun_x, double sun_y, double sun_z,
+                                         int preset, int atmo,
                                          int dual_color, int crease_boost) {
     if (cols <= 0 || rows <= 0 || cols > out_cells / rows || !(aspect > 0)) return;
     if (cols * TTY_SUB_X > cells / (rows * TTY_SUB_Y)) return;
@@ -94,22 +97,63 @@ EXPORT(render_shaped) void render_shaped(int cols, int rows, double aspect,
     TtyFrame frame = {.width = cols, .height = rows, .cell_aspect = aspect,
                       .glyphs = out_glyphs, .depth = out_depth, .faces = NULL};
     TtyView view = {yaw, pitch, distance, {x, y, z}};
+
+    /* preset: 0=day, 1=sunset (golden hour), 2=night */
+    double sun_x = -2.5, sun_y = 3.2, sun_z = -1.8;
     TtyLights lights = {.sun = {sun_x, sun_y, sun_z}, .ambient = 0.06, .direct = 0.60};
-    if (shadow_version != mesh_version ||
-        shadow_sun_x != sun_x || shadow_sun_y != sun_y || shadow_sun_z != sun_z) {
-        cached_sun = tty_shadow(mesh, lights.sun,
-                                (TtyShadow){shadow_depth, 128, model_extent[active]});
-        shadow_version = mesh_version;
-        shadow_sun_x = sun_x;
-        shadow_sun_y = sun_y;
-        shadow_sun_z = sun_z;
+    if (preset == 1) {
+        sun_x = -4.0; sun_y = 1.05; sun_z = -2.2;
+        lights = (TtyLights){.sun = {sun_x, sun_y, sun_z}, .ambient = 0.05, .direct = 0.56,
+                             .lamp = {0.0, 0.8, 0.0}, .lamp_power = 0.8};
+    } else if (preset == 2) {
+        lights = (TtyLights){.sun = {0.0, 1.0, 0.0}, .ambient = 0.04, .direct = 0.0,
+                             .lamp = {0.0, 1.2, -0.8}, .lamp_power = 5.0};
     }
+
+    const TtySunPass *sun_ptr = NULL;
+    if (lights.direct > 0.0) {
+        if (shadow_version != mesh_version ||
+            shadow_sun_x != sun_x || shadow_sun_y != sun_y || shadow_sun_z != sun_z) {
+            cached_sun = tty_shadow(mesh, lights.sun,
+                                    (TtyShadow){shadow_depth, 128, model_extent[active]});
+            shadow_version = mesh_version;
+            shadow_sun_x = sun_x;
+            shadow_sun_y = sun_y;
+            shadow_sun_z = sun_z;
+        }
+        sun_ptr = &cached_sun;
+    }
+
     TtySubBuffer sub = {depth, faces, sub_rgb};
     TtyShapeOptions opts = {
         .dual_color = dual_color,
         .crease_boost = crease_boost,
         .bg_color = {0, 0, 0},
     };
-    tty_render_shaped(frame, mesh, view, lights, &cached_sun, sub, out_fg,
+    tty_render_shaped(frame, mesh, view, lights, sun_ptr, sub, out_fg,
                       dual_color ? out_bg : NULL, &opts);
+
+    if (atmo) {
+        float ext = (float)model_extent[active];
+        TtyPostBuffer pbuf = {bloom_r, bloom_g, bloom_b};
+        TtyPostOptions popts = {
+            .enable_ssao = 1,
+            .enable_fog = 1,
+            .enable_bloom = 1,
+            .ssao_strength = 0.52f,
+            .ssao_radius = ext * 0.08f > 0.25f ? ext * 0.08f : 0.25f,
+            .fog_start = ext * 0.65f,
+            .fog_end = ext * 4.5f,
+            .sky_top = preset == 2 ? (TtyRGB){4, 8, 22}
+                     : preset == 1 ? (TtyRGB){34, 22, 48}
+                                   : (TtyRGB){12, 26, 52},
+            .sky_horizon = preset == 2 ? (TtyRGB){14, 22, 46}
+                         : preset == 1 ? (TtyRGB){142, 76, 48}
+                                       : (TtyRGB){62, 92, 128},
+            .sky_stars = (preset == 2),
+            .bloom_threshold = preset == 2 ? 0.48f : 0.68f,
+            .bloom_intensity = preset == 2 ? 0.80f : 0.45f,
+        };
+        tty_postprocess(frame, out_fg, dual_color ? out_bg : NULL, pbuf, &popts);
+    }
 }

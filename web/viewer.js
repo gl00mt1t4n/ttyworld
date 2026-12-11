@@ -9,11 +9,15 @@ const measure = document.createElement('canvas').getContext('2d');
 const scene = document.querySelector('#scene');
 const modeSelect = document.querySelector('#mode');
 const densitySelect = document.querySelector('#density');
+const presetSelect = document.querySelector('#preset');
+const atmoCheck = document.querySelector('#atmo');
 const file = document.querySelector('#file');
 const status = document.querySelector('#status');
 const keysHelp = document.querySelector('#keys');
 const lineHeight = 16;
 let shapedCellPx = Number(densitySelect?.value) || 14;
+let timePreset = Number(presetSelect?.value) || 0;
+let atmoEnabled = atmoCheck ? atmoCheck.checked : true;
 let floor;
 
 const probe = globalThis.ttyworldProbe;
@@ -106,7 +110,7 @@ function draw(time) {
       canvas.width = pw;
       canvas.height = ph;
     }
-    wasm.render_shaped(cols, rows, cellW / cellH, yaw, pitch, distance, x, y, z, -2.5, 3.2, -1.8, 1, 1);
+    wasm.render_shaped(cols, rows, cellW / cellH, yaw, pitch, distance, x, y, z, timePreset, Number(atmoEnabled), 1, 1);
     const buf = wasm.memory.buffer;
     const count = cols * rows;
     const glyphs = new Uint8Array(buf, wasm.glyphs_ptr(), count);
@@ -255,7 +259,15 @@ try {
     redraw();
   });
   densitySelect?.addEventListener('change', () => {
-    shapedCellPx = Number(densitySelect.value) || 12;
+    shapedCellPx = Number(densitySelect.value) || 14;
+    redraw();
+  });
+  presetSelect?.addEventListener('change', () => {
+    timePreset = Number(presetSelect.value) || 0;
+    redraw();
+  });
+  atmoCheck?.addEventListener('change', () => {
+    atmoEnabled = atmoCheck.checked;
     redraw();
   });
   file.addEventListener('change', () => {
