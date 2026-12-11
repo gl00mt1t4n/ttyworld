@@ -294,9 +294,11 @@ def compute_descriptors(bitmaps: list[list[float]], cell_w: int, cell_h: int) ->
 
 
 def emit_header(entries: list[dict], font_path: str, out_path: Path) -> None:
-    # Build a 64-entry uniform-fill density LUT using well-behaved shading glyphs
-    # ordered by actual measured font density.
-    fill_candidates = [e for e in entries if chr(e["code"]) in " .'`^\",:;Il!i~+_-?][}{1)(|/tfjrxnuvczXYUJCLQ0OZmwqpdbkhao*#MW&8%B@$"]
+    # Build a 64-entry uniform-fill density LUT using clean, symmetric shading
+    # glyphs ordered by actual measured font density (no asymmetric letters on
+    # flat interior surfaces, reducing visual noise and boiling).
+    symmetric_ramp = " .'`:-=+*#%@"
+    fill_candidates = [e for e in entries if chr(e["code"]) in symmetric_ramp]
     fill_candidates.sort(key=lambda e: e["density"])
     # Exclude space from occupied uniform fill so solid faces stay filled
     solid_candidates = [e for e in fill_candidates if e["code"] != 0x20]

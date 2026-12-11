@@ -363,8 +363,10 @@ void tty_solve_shapes(TtyFrame frame, TtySubBuffer sub,
             if (max_g - min_g > max_diff) max_diff = max_g - min_g;
             if (max_b - min_b > max_diff) max_diff = max_b - min_b;
 
-            /* Fast path: uniform interior surface with no edge discontinuity. */
-            if (occ == 8 && max_diff < 0.035f && edge_strength == 0.0f) {
+            /* Fast path: uniform interior surface with no edge discontinuity.
+               Use a 0.08 tolerance so subtle flat-face shading gradients stay on
+               the clean symmetric ramp instead of boiling into asymmetric letters. */
+            if (occ == 8 && max_diff < 0.08f && edge_strength == 0.0f) {
                 const float mr = sum_r * 0.125f;
                 const float mg = sum_g * 0.125f;
                 const float mb = sum_b * 0.125f;
@@ -373,7 +375,7 @@ void tty_solve_shapes(TtyFrame frame, TtySubBuffer sub,
                 if (frame.glyphs) frame.glyphs[idx] = tty_font_density_ramp[ri];
                 if (fg_rgb) fg_rgb[idx] = to_rgb(mr, mg, mb);
                 if (bg_rgb) {
-                    bg_rgb[idx] = dual ? to_rgb(mr * 0.78f, mg * 0.78f, mb * 0.78f) : bg_col;
+                    bg_rgb[idx] = dual ? to_rgb(mr * 0.84f, mg * 0.84f, mb * 0.84f) : bg_col;
                 }
                 continue;
             }

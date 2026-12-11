@@ -8,7 +8,7 @@
 #else
 #define EXPORT(name)
 #endif
-enum { cells = 131072, out_cells = 16384 };
+enum { cells = 196608, out_cells = 24576 };
 static char input[OBJ_BYTES];
 static double depth[cells];
 static unsigned faces[cells];
@@ -19,6 +19,7 @@ static TtyRGB out_fg[out_cells];
 static TtyRGB out_bg[out_cells];
 static double shadow_depth[128 * 128];
 static ObjMesh models[2];
+static double model_extent[2] = {7.0, 7.0};
 static unsigned active;
 
 
@@ -56,6 +57,13 @@ EXPORT(load) size_t load(size_t bytes, int built_in) {
     size_t line = obj_parse(next, input, bytes);
     if (line) return line;
     if (!built_in) obj_center(next);
+    double ext = 1.5;
+    for (size_t i = 0; i < next->vertices_used; ++i) {
+        TtyVertex v = next->vertices[i];
+        double r = fmax(fabs(v.x), fmax(fabs(v.y), fabs(v.z)));
+        if (r > ext) ext = r;
+    }
+    model_extent[active ^ 1] = fmin(200.0, ext * 1.25);
     active ^= 1;
     return 0;
 }
@@ -81,8 +89,9 @@ EXPORT(render_shaped) void render_shaped(int cols, int rows, double aspect,
     TtyFrame frame = {.width = cols, .height = rows, .cell_aspect = aspect,
                       .glyphs = out_glyphs, .depth = out_depth, .faces = NULL};
     TtyView view = {yaw, pitch, distance, {x, y, z}};
-    TtyLights lights = {.sun = {sun_x, sun_y, sun_z}, .ambient = 0.12, .direct = 0.88};
-    TtySunPass sun = tty_shadow(mesh, lights.sun, (TtyShadow){shadow_depth, 128, 7});
+    TtyLights lights = {.sun = {sun_x, sun_y, sun_z}, .ambient = 0.06, .direct = 0.60};
+    TtySunPass sun = tty_shadow(mesh, lights.sun,
+                                (TtyShadow){shadow_depth, 128, model_extent[active]});
     TtySubBuffer sub = {depth, faces, sub_rgb};
     TtyShapeOptions opts = {
         .dual_color = dual_color,

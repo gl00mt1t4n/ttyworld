@@ -8,10 +8,12 @@ const hud = document.querySelector('.hud');
 const measure = document.createElement('canvas').getContext('2d');
 const scene = document.querySelector('#scene');
 const modeSelect = document.querySelector('#mode');
+const densitySelect = document.querySelector('#density');
 const file = document.querySelector('#file');
 const status = document.querySelector('#status');
 const keysHelp = document.querySelector('#keys');
 const lineHeight = 16;
+let shapedCellPx = Number(densitySelect?.value) || 12;
 let floor;
 
 const probe = globalThis.ttyworldProbe;
@@ -88,8 +90,13 @@ function draw(time) {
 
   if (renderMode === 'shaped') {
     const outLimit = wasm.out_cell_limit();
-    const stride = Math.max(1, Math.sqrt(width * height / (outLimit * advance * lineHeight)));
-    const cellW = advance * stride, cellH = lineHeight * stride;
+    measure.font = `600 ${shapedCellPx}px ${fontFamily}`;
+    const baseAdvance = measure.measureText('M').width;
+    const stride = Math.max(1, Math.sqrt(width * height / (outLimit * baseAdvance * shapedCellPx)));
+    const fontPx = Math.max(8, Math.round(shapedCellPx * stride));
+    measure.font = `600 ${fontPx}px ${fontFamily}`;
+    const cellW = measure.measureText('M').width;
+    const cellH = fontPx;
     const cols = Math.max(1, Math.floor(width / cellW));
     const rows = Math.max(1, Math.floor(height / cellH));
     if (cols * rows > outLimit) return;
@@ -99,7 +106,7 @@ function draw(time) {
       canvas.width = pw;
       canvas.height = ph;
     }
-    wasm.render_shaped(cols, rows, cellW / cellH, yaw, pitch, distance, x, y, z, -2, 4, 1, 1, 1);
+    wasm.render_shaped(cols, rows, cellW / cellH, yaw, pitch, distance, x, y, z, -2.5, 3.2, -1.8, 1, 1);
     const buf = wasm.memory.buffer;
     const count = cols * rows;
     const glyphs = new Uint8Array(buf, wasm.glyphs_ptr(), count);
@@ -108,10 +115,13 @@ function draw(time) {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.fillStyle = '#000';
     ctx.fillRect(0, 0, width, height);
-    const ox = (width - cols * cellW) * 0.5;
-    const oy = (height - rows * cellH) * 0.5;
-    ctx.font = `600 ${cellH}px ${fontFamily}`;
-    ctx.textBaseline = 'top';
+    const ox = Math.floor((width - cols * cellW) * 0.5);
+    const oy = Math.floor((height - rows * cellH) * 0.5);
+    ctx.font = `600 ${fontPx}px ${fontFamily}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const halfW = cellW * 0.5;
+    const midY = cellH * 0.52;
     let lastBg = '', lastFg = '';
     for (let r = 0, i = 0; r < rows; r++) {
       const py = oy + r * cellH;
@@ -128,7 +138,7 @@ function draw(time) {
         if (g !== 32) {
           const style = `rgb(${fg[j]},${fg[j + 1]},${fg[j + 2]})`;
           if (style !== lastFg) { ctx.fillStyle = style; lastFg = style; lastBg = ''; }
-          ctx.fillText(String.fromCharCode(g), px, py);
+          ctx.fillText(String.fromCharCode(g), px + halfW, py + midY);
         }
       }
     }
@@ -218,6 +228,10 @@ try {
   modeSelect.addEventListener('change', () => {
     renderMode = modeSelect.value;
     syncSurface();
+    redraw();
+  });
+  densitySelect?.addEventListener('change', () => {
+    shapedCellPx = Number(densitySelect.value) || 12;
     redraw();
   });
   file.addEventListener('change', () => {
