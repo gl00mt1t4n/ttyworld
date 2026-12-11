@@ -2,9 +2,12 @@ import {look, metricWalk, move, observatoryGround} from './walk.mjs';
 import {contours, observatoryFloor, samplesX, samplesY} from './contours.mjs';
 
 const view = document.querySelector('#view');
+const canvas = document.querySelector('#canvas');
+const ctx = canvas.getContext('2d', {alpha: false});
 const hud = document.querySelector('.hud');
 const measure = document.createElement('canvas').getContext('2d');
 const scene = document.querySelector('#scene');
+const modeSelect = document.querySelector('#mode');
 const file = document.querySelector('#file');
 const status = document.querySelector('#status');
 const keysHelp = document.querySelector('#keys');
@@ -13,6 +16,14 @@ let floor;
 
 const probe = globalThis.ttyworldProbe;
 const now = () => performance.now();
+let renderMode = probe ? 'contours' : (new URLSearchParams(location.search).get('mode') === 'contours' ? 'contours' : 'shaped');
+modeSelect.value = renderMode;
+function syncSurface() {
+  const isShaped = renderMode === 'shaped';
+  view.hidden = isShaped;
+  canvas.hidden = !isShaped;
+}
+syncSurface();
 
 async function openRenderer() {
   const start = probe && now();
@@ -67,10 +78,64 @@ function draw(time) {
     move(camera, active('w')-active('s'), active('d')-active('a'), seconds, ground);
     currentTime = time;
   } else currentTime = undefined;
-  const width = view.clientWidth, height = view.clientHeight;
+  const surface = renderMode === 'shaped' ? canvas : view;
+  const width = surface.clientWidth, height = surface.clientHeight;
   if (!width || !height) return;
-  measure.font = `${lineHeight}px ${getComputedStyle(view).fontFamily}`;
+  const fontFamily = getComputedStyle(view).fontFamily;
+  measure.font = `${lineHeight}px ${fontFamily}`;
   const advance = measure.measureText('-').width;
+  const {yaw, pitch, distance, x, y, z} = camera;
+
+  if (renderMode === 'shaped') {
+    const outLimit = wasm.out_cell_limit();
+    const stride = Math.max(1, Math.sqrt(width * height / (outLimit * advance * lineHeight)));
+    const cellW = advance * stride, cellH = lineHeight * stride;
+    const cols = Math.max(1, Math.floor(width / cellW));
+    const rows = Math.max(1, Math.floor(height / cellH));
+    if (cols * rows > outLimit) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const pw = Math.round(width * dpr), ph = Math.round(height * dpr);
+    if (canvas.width !== pw || canvas.height !== ph) {
+      canvas.width = pw;
+      canvas.height = ph;
+    }
+    wasm.render_shaped(cols, rows, cellW / cellH, yaw, pitch, distance, x, y, z, -2, 4, 1, 1, 1);
+    const buf = wasm.memory.buffer;
+    const count = cols * rows;
+    const glyphs = new Uint8Array(buf, wasm.glyphs_ptr(), count);
+    const fg = new Uint8Array(buf, wasm.fg_ptr(), count * 3);
+    const bg = new Uint8Array(buf, wasm.bg_ptr(), count * 3);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, width, height);
+    const ox = (width - cols * cellW) * 0.5;
+    const oy = (height - rows * cellH) * 0.5;
+    ctx.font = `600 ${cellH}px ${fontFamily}`;
+    ctx.textBaseline = 'top';
+    let lastBg = '', lastFg = '';
+    for (let r = 0, i = 0; r < rows; r++) {
+      const py = oy + r * cellH;
+      for (let c = 0; c < cols; c++, i++) {
+        const g = glyphs[i];
+        const j = i * 3;
+        const br = bg[j], bgc = bg[j + 1], bb = bg[j + 2];
+        const px = ox + c * cellW;
+        if (br | bgc | bb) {
+          const style = `rgb(${br},${bgc},${bb})`;
+          if (style !== lastBg) { ctx.fillStyle = style; lastBg = style; lastFg = ''; }
+          ctx.fillRect(px, py, cellW + 0.5, cellH + 0.5);
+        }
+        if (g !== 32) {
+          const style = `rgb(${fg[j]},${fg[j + 1]},${fg[j + 2]})`;
+          if (style !== lastFg) { ctx.fillStyle = style; lastFg = style; lastBg = ''; }
+          ctx.fillText(String.fromCharCode(g), px, py);
+        }
+      }
+    }
+    if (keys.size) redraw();
+    return;
+  }
+
   const stride = Math.max(1, Math.sqrt(width * height * samplesX * samplesY /
                                       (wasm.cell_limit() * advance * lineHeight)));
   const cols = probe ? 120 : Math.max(1, Math.floor(width / (advance * stride)));
@@ -79,7 +144,6 @@ function draw(time) {
   if (count > wasm.cell_limit()) return;
   const size = `${lineHeight * stride}px`;
   if (view.style.fontSize !== size) view.style.fontSize = size;
-  const {yaw, pitch, distance, x, y, z} = camera;
   const submitted = probe?.record && now();
   wasm.render(sw, sh, advance * samplesY / (lineHeight * samplesX), yaw, pitch, distance, x, y, z);
   const rasterized = probe?.record && now();
@@ -151,6 +215,11 @@ async function choose(name, localFile) {
 try {
   wasm = await openRenderer();
   scene.addEventListener('change', () => choose(scene.value));
+  modeSelect.addEventListener('change', () => {
+    renderMode = modeSelect.value;
+    syncSurface();
+    redraw();
+  });
   file.addEventListener('change', () => {
     if (file.files.length) choose('local', file.files[0]);
     file.value = '';
@@ -160,40 +229,44 @@ try {
     if (event.key.toLowerCase() === 'h' && !event.ctrlKey && !event.altKey && !event.metaKey)
       hud.hidden = !hud.hidden;
   });
-  view.addEventListener('keydown', event => {
-    const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
-    if (!commands.has(key) || event.ctrlKey || event.altKey || event.metaKey) return;
-    event.preventDefault();
-    if (!keys.size) currentTime = undefined;
-    keys.add(key);
-    redraw();
-  });
-  view.addEventListener('keyup', event => keys.delete(event.key.length === 1 ? event.key.toLowerCase() : event.key));
-  view.addEventListener('blur', () => keys.clear());
-  view.addEventListener('pointerdown', event => {
-    if (pointer || event.button !== 0) return;
-    view.focus();
-    view.setPointerCapture(event.pointerId);
-    pointer = {id: event.pointerId, x: event.clientX, y: event.clientY};
-  });
-  view.addEventListener('pointermove', event => {
-    if (!camera || pointer?.id !== event.pointerId) return;
-    look(camera, (pointer.x-event.clientX)*.005, (pointer.y-event.clientY)*.005);
-    pointer.x = event.clientX;
-    pointer.y = event.clientY;
-    redraw();
-  });
-  view.addEventListener('lostpointercapture', () => { pointer = undefined; });
+  for (const el of [view, canvas]) {
+    el.addEventListener('keydown', event => {
+      const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+      if (!commands.has(key) || event.ctrlKey || event.altKey || event.metaKey) return;
+      event.preventDefault();
+      if (!keys.size) currentTime = undefined;
+      keys.add(key);
+      redraw();
+    });
+    el.addEventListener('keyup', event => keys.delete(event.key.length === 1 ? event.key.toLowerCase() : event.key));
+    el.addEventListener('blur', () => keys.clear());
+    el.addEventListener('pointerdown', event => {
+      if (pointer || event.button !== 0) return;
+      el.focus();
+      el.setPointerCapture(event.pointerId);
+      pointer = {id: event.pointerId, x: event.clientX, y: event.clientY};
+    });
+    el.addEventListener('pointermove', event => {
+      if (!camera || pointer?.id !== event.pointerId) return;
+      look(camera, (pointer.x-event.clientX)*.005, (pointer.y-event.clientY)*.005);
+      pointer.x = event.clientX;
+      pointer.y = event.clientY;
+      redraw();
+    });
+    el.addEventListener('lostpointercapture', () => { pointer = undefined; });
+  }
   const initial = new URLSearchParams(location.search).get('scene') === 'purdue' ? 'purdue' : 'taj_mahal';
   await choose(probe?.scene ?? initial);
-  if (!probe && selected === 'purdue') view.focus({preventScroll: true});
+  if (!probe && selected === 'purdue') (renderMode === 'shaped' ? canvas : view).focus({preventScroll: true});
   if (probe) probe.draw = pose => {
     cancelAnimationFrame(pending);
     camera = {...pose};
     draw(0);
     return view.textContent;
   };
-  new ResizeObserver(redraw).observe(view);
+  const ro = new ResizeObserver(redraw);
+  ro.observe(view);
+  ro.observe(canvas);
 } catch (error) {
   if (probe) probe.failure = error.message;
   status.textContent = error.message;

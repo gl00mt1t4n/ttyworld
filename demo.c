@@ -23,6 +23,7 @@ static const TtyTriangle wedge_faces[] = {
 };
 
 void benchmark(TtyMesh mesh, int clear_only, const TtyLights *lights);
+void benchmark_shaped(TtyMesh mesh, const TtyLights *lights, int dual_color);
 
 static ObjMesh *load_obj(const char *path) {
     FILE *file = fopen(path, "rb");
@@ -57,7 +58,8 @@ static ObjMesh *load_obj(const char *path) {
 int main(int argc, char **argv) {
     TtyMesh mesh = {cube_vertices, cube_faces, sizeof cube_faces / sizeof *cube_faces};
     int bench = 0;
-    int color = 0, lit = 0;
+    int color = 0, lit = 0, shaped = 0;
+    int width = 48, height = 20;
     const char *path = NULL;
     TtyLights lights = {.ambient = 0.08, .direct = 0.9, .sun = {-2,4,1}};
     for (int i = 1; i < argc; ++i) {
@@ -72,7 +74,14 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--bench-clear")) bench = 2;
         else if (!strcmp(argv[i], "--obj") && i + 1 < argc) path = argv[++i];
         else if (!strcmp(argv[i], "--color")) color = 1;
-        else if (!strcmp(argv[i], "--sun") && i + 1 < argc) {
+        else if (!strcmp(argv[i], "--shaped")) shaped = 1;
+        else if (!strcmp(argv[i], "--width") && i + 1 < argc) {
+            width = atoi(argv[++i]);
+            if (width <= 0 || width > 320) goto usage;
+        } else if (!strcmp(argv[i], "--height") && i + 1 < argc) {
+            height = atoi(argv[++i]);
+            if (height <= 0 || height > 180) goto usage;
+        } else if (!strcmp(argv[i], "--sun") && i + 1 < argc) {
             const char *mode = argv[++i];
             lit = 1;
             if (!strcmp(mode, "low")) lights.sun.y = 1;
@@ -81,7 +90,7 @@ int main(int argc, char **argv) {
             else if (strcmp(mode, "high")) goto usage;
         } else goto usage;
     }
-    lit |= color;
+    lit |= color | shaped;
     ObjMesh *loaded = path ? load_obj(path) : NULL;
     if (path && !loaded) return 1;
     if (loaded) mesh = (TtyMesh){loaded->vertices, loaded->triangles, loaded->triangles_used};
@@ -100,42 +109,84 @@ int main(int argc, char **argv) {
         mesh = (TtyMesh){vertices, faces, mesh.count + 2};
     }
     if (bench) {
-        benchmark(mesh, bench == 2, lit ? &lights : NULL);
+        if (shaped) benchmark_shaped(mesh, lit ? &lights : NULL, color || shaped);
+        else benchmark(mesh, bench == 2, lit ? &lights : NULL);
         free(loaded);
         return 0;
     }
-    enum { width = 48, height = 20 };
-    char glyphs[width * height];
-    double depth[width * height];
+    size_t count = (size_t)width * (size_t)height;
+    char *glyphs = malloc(count);
+    double *depth = malloc(count * sizeof *depth);
+    TtyRGB *rgb = malloc(count * sizeof *rgb);
+    TtyRGB *bg_rgb = shaped ? malloc(count * sizeof *bg_rgb) : NULL;
+    if (!glyphs || !depth || !rgb || (shaped && !bg_rgb)) {
+        free(glyphs); free(depth); free(rgb); free(bg_rgb); free(loaded);
+        return 1;
+    }
     TtyFrame frame = {width, height, 0.5, glyphs, depth, NULL};
     tty_clear(frame);
-    TtyRGB rgb[width * height];
     TtyView view = {.yaw = -0.48, .pitch = -0.6, .distance = lit && !loaded ? 7 : 3.6};
-    if (lit) {
+    if (shaped) {
+        size_t sub_count = (size_t)(width * TTY_SUB_X) * (size_t)(height * TTY_SUB_Y);
+        double *sub_depth = malloc(sub_count * sizeof *sub_depth);
+        unsigned *sub_faces = malloc(sub_count * sizeof *sub_faces);
+        TtyRGB *sub_rgb = malloc(sub_count * sizeof *sub_rgb);
+        if (!sub_depth || !sub_faces || !sub_rgb) {
+            free(sub_depth); free(sub_faces); free(sub_rgb);
+            free(glyphs); free(depth); free(rgb); free(bg_rgb); free(loaded);
+            return 1;
+        }
+        double depth_map[128 * 128];
+        TtySunPass sun;
+        if (lights.direct > 0)
+            sun = tty_shadow(mesh, lights.sun, (TtyShadow){depth_map, 128, 7});
+        TtySubBuffer sub = {sub_depth, sub_faces, sub_rgb};
+        TtyShapeOptions opts = {.dual_color = color, .crease_boost = 1, .bg_color = {0, 0, 0}};
+        tty_render_shaped(frame, mesh, view, lights, lights.direct > 0 ? &sun : NULL,
+                          sub, color ? rgb : NULL, color ? bg_rgb : NULL, &opts);
+        free(sub_depth);
+        free(sub_faces);
+        free(sub_rgb);
+    } else if (lit) {
         double depth_map[128 * 128];
         TtySunPass sun;
         if (lights.direct > 0)
             sun = tty_shadow(mesh, lights.sun, (TtyShadow){depth_map,128,7});
         tty_light(frame, mesh, view, lights, lights.direct > 0 ? &sun : NULL,
-                    color ? rgb : NULL);
+                  color ? rgb : NULL);
     } else tty_draw(frame, mesh, view);
     free(loaded);
     for (int y = 0; y < height; ++y) {
-        if (!color) fwrite(glyphs + y * width, 1, width, stdout);
+        if (!color) fwrite(glyphs + (size_t)y * (size_t)width, 1, (size_t)width, stdout);
         else {
             for (int x = 0; x < width; ++x) {
-                int i = y * width + x;
-                if (glyphs[i] != ' ')
-                    printf("\033[38;2;%u;%u;%um", (unsigned)rgb[i].r,
-                           (unsigned)rgb[i].g, (unsigned)rgb[i].b);
-                putchar(glyphs[i]);
+                size_t i = (size_t)y * (size_t)width + (size_t)x;
+                if (shaped) {
+                    if (glyphs[i] == ' ' && bg_rgb[i].r == 0 && bg_rgb[i].g == 0 && bg_rgb[i].b == 0) {
+                        fputs("\033[0m ", stdout);
+                    } else {
+                        printf("\033[38;2;%u;%u;%u;48;2;%u;%u;%um%c",
+                               (unsigned)rgb[i].r, (unsigned)rgb[i].g, (unsigned)rgb[i].b,
+                               (unsigned)bg_rgb[i].r, (unsigned)bg_rgb[i].g, (unsigned)bg_rgb[i].b,
+                               glyphs[i]);
+                    }
+                } else {
+                    if (glyphs[i] != ' ')
+                        printf("\033[38;2;%u;%u;%um", (unsigned)rgb[i].r,
+                               (unsigned)rgb[i].g, (unsigned)rgb[i].b);
+                    putchar(glyphs[i]);
+                }
             }
             fputs("\033[0m", stdout);
         }
         putchar('\n');
     }
+    free(glyphs);
+    free(depth);
+    free(rgb);
+    free(bg_rgb);
     return fflush(stdout) == EOF;
 usage:
-    fputs("usage: ttyworld [--scene cube|wedge | --obj PATH] [--sun high|low|night] [--color] [--bench|--bench-clear]\n", stderr);
+    fputs("usage: ttyworld [--scene cube|wedge | --obj PATH] [--sun high|low|night] [--color] [--shaped] [--width W] [--height H] [--bench|--bench-clear]\n", stderr);
     return 2;
 }

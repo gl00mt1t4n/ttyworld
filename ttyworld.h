@@ -50,4 +50,32 @@ TtySunPass tty_shadow(TtyMesh mesh, TtyVertex sun, TtyShadow map);
 void tty_light(TtyFrame frame, TtyMesh mesh, TtyView view,
                TtyLights lights, const TtySunPass *shadow, TtyRGB *rgb);
 
+/* Supersampled 2x4 sub-cell shape matching and joint FG/BG color (PR-7). */
+#define TTY_SUB_X 2
+#define TTY_SUB_Y 4
+
+typedef struct {
+    double *depth;   /* Caller-owned (width*2) * (height*4) cells. */
+    unsigned *faces; /* Optional (width*2) * (height*4) triangle indices. */
+    TtyRGB *rgb;     /* Caller-owned (width*2) * (height*4) sub-sample RGB. */
+} TtySubBuffer;
+
+typedef struct {
+    int dual_color;   /* 1: solve joint (glyph, fg, bg); 0: fixed bg_color. */
+    int crease_boost; /* 1: reinforce depth/face silhouettes with strokes. */
+    TtyRGB bg_color;  /* Background / empty-cell color. */
+} TtyShapeOptions;
+
+/* Resolve caller-owned 2x4 sub-cell buffers into frame.glyphs, frame.depth,
+   and optional width * height fg_rgb / bg_rgb buffers. Zero allocations. */
+void tty_solve_shapes(TtyFrame frame, TtySubBuffer sub,
+                      TtyRGB *fg_rgb, TtyRGB *bg_rgb,
+                      const TtyShapeOptions *opts);
+
+/* Rasterize at 2x4 sub-cell resolution with lighting/shadows and solve shapes. */
+void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
+                       TtyLights lights, const TtySunPass *shadow,
+                       TtySubBuffer sub, TtyRGB *fg_rgb, TtyRGB *bg_rgb,
+                       const TtyShapeOptions *opts);
+
 #endif

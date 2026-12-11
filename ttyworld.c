@@ -1,4 +1,5 @@
 #include "ttyworld.h"
+#include "font_shapes.h"
 
 #include <math.h>
 #include <string.h>
@@ -137,7 +138,12 @@ static void raster(TtyFrame f, ScreenVertex a, ScreenVertex b, ScreenVertex c,
             if (depth > f.depth[i]) {
                 f.depth[i] = depth;
                 if (f.faces) f.faces[i] = face;
-                if (f.glyphs) f.glyphs[i] = shading ? shade(f, shading, x, y, depth, i) : glyph;
+                if (shading && (f.glyphs || shading->rgb)) {
+                    char g = shade(f, shading, x, y, depth, i);
+                    if (f.glyphs) f.glyphs[i] = g;
+                } else if (f.glyphs) {
+                    f.glyphs[i] = glyph;
+                }
             }
         }
     }
@@ -203,8 +209,313 @@ TtySunPass tty_shadow(TtyMesh mesh, TtyVertex sun, TtyShadow map) {
 }
 
 void tty_light(TtyFrame frame, TtyMesh mesh, TtyView view,
-                 TtyLights lights, const TtySunPass *shadow, TtyRGB *rgb) {
+               TtyLights lights, const TtySunPass *shadow, TtyRGB *rgb) {
     lights.sun = shadow ? shadow->sun : unit(lights.sun);
     Shading s = {.camera = camera_for(view), .lights = lights, .shadow = shadow, .rgb = rgb};
     draw(frame, mesh, s.camera, &s);
+}
+
+static inline float clamp01(float x) {
+    return x < 0.0f ? 0.0f : (x > 1.0f ? 1.0f : x);
+}
+
+static inline float abs_f(float x) {
+    return x < 0.0f ? -x : x;
+}
+
+static inline TtyRGB to_rgb(float r, float g, float b) {
+    return (TtyRGB){
+        (unsigned char)(clamp01(r) * 255.0f + 0.5f),
+        (unsigned char)(clamp01(g) * 255.0f + 0.5f),
+        (unsigned char)(clamp01(b) * 255.0f + 0.5f),
+    };
+}
+
+void tty_solve_shapes(TtyFrame frame, TtySubBuffer sub,
+                      TtyRGB *fg_rgb, TtyRGB *bg_rgb,
+                      const TtyShapeOptions *opts) {
+    const int width = frame.width, height = frame.height;
+    const int sw = width * TTY_SUB_X;
+    const TtyRGB bg_col = opts ? opts->bg_color : (TtyRGB){0, 0, 0};
+    const int dual = (opts ? opts->dual_color : (bg_rgb != NULL)) && (bg_rgb != NULL);
+    const int crease = opts ? opts->crease_boost : 1;
+    const float bg_r = bg_col.r * (1.0f / 255.0f);
+    const float bg_g = bg_col.g * (1.0f / 255.0f);
+    const float bg_b = bg_col.b * (1.0f / 255.0f);
+    const float bg_lum = 0.299f * bg_r + 0.587f * bg_g + 0.114f * bg_b;
+
+    for (int cy = 0; cy < height; ++cy) {
+        const int base_sy = cy * TTY_SUB_Y;
+        for (int cx = 0; cx < width; ++cx) {
+            const int base_sx = cx * TTY_SUB_X;
+            const size_t idx = (size_t)cy * (size_t)width + (size_t)cx;
+
+            float sr[8], sg[8], sb[8], sl[8];
+            double sd[8];
+            unsigned sf[8];
+            int occ = 0;
+            double max_depth = 0.0;
+            unsigned best_face = 0;
+
+            float sum_r = 0.0f, sum_g = 0.0f, sum_b = 0.0f, sum_l = 0.0f;
+            float min_r = 1.0f, max_r = 0.0f;
+            float min_g = 1.0f, max_g = 0.0f;
+            float min_b = 1.0f, max_b = 0.0f;
+
+            for (int sy = 0; sy < TTY_SUB_Y; ++sy) {
+                const size_t row = (size_t)(base_sy + sy) * (size_t)sw + (size_t)base_sx;
+                for (int sx = 0; sx < TTY_SUB_X; ++sx) {
+                    const int k = sy * TTY_SUB_X + sx;
+                    const size_t si = row + (size_t)sx;
+                    const double d = sub.depth[si];
+                    sd[k] = d;
+                    sf[k] = sub.faces ? sub.faces[si] : 0u;
+                    float r, g, b;
+                    if (d > 0.0) {
+                        ++occ;
+                        if (d > max_depth) {
+                            max_depth = d;
+                            best_face = sf[k];
+                        }
+                        const TtyRGB c = sub.rgb[si];
+                        r = c.r * (1.0f / 255.0f);
+                        g = c.g * (1.0f / 255.0f);
+                        b = c.b * (1.0f / 255.0f);
+                    } else {
+                        r = bg_r;
+                        g = bg_g;
+                        b = bg_b;
+                    }
+                    sr[k] = r;
+                    sg[k] = g;
+                    sb[k] = b;
+                    const float l = 0.299f * r + 0.587f * g + 0.114f * b;
+                    sl[k] = l;
+                    sum_r += r;
+                    sum_g += g;
+                    sum_b += b;
+                    sum_l += l;
+                    if (r < min_r) min_r = r;
+                    if (r > max_r) max_r = r;
+                    if (g < min_g) min_g = g;
+                    if (g > max_g) max_g = g;
+                    if (b < min_b) min_b = b;
+                    if (b > max_b) max_b = b;
+                }
+            }
+
+            if (frame.depth) frame.depth[idx] = max_depth;
+            if (frame.faces) frame.faces[idx] = best_face;
+
+            if (occ == 0) {
+                if (frame.glyphs) frame.glyphs[idx] = ' ';
+                if (fg_rgb) fg_rgb[idx] = bg_col;
+                if (bg_rgb) bg_rgb[idx] = bg_col;
+                continue;
+            }
+
+            /* Detect silhouette or internal depth/face crease inside the 2x4 block. */
+            float edge_strength = 0.0f;
+            float etx = 0.0f, ety = 0.0f;
+            if (crease) {
+                int has_edge = (occ < 8);
+                if (!has_edge && sub.faces) {
+                    for (int sy = 0; sy < 4 && !has_edge; ++sy) {
+                        int k0 = sy * 2, k1 = k0 + 1;
+                        if (sf[k0] != sf[k1]) {
+                            double hi = sd[k0] > sd[k1] ? sd[k0] : sd[k1];
+                            double lo = sd[k0] > sd[k1] ? sd[k1] : sd[k0];
+                            if (lo < hi * 0.93) has_edge = 1;
+                        }
+                        if (sy < 3 && !has_edge) {
+                            for (int sx = 0; sx < 2; ++sx) {
+                                int ka = sy * 2 + sx, kb = (sy + 1) * 2 + sx;
+                                if (sf[ka] != sf[kb]) {
+                                    double hi = sd[ka] > sd[kb] ? sd[ka] : sd[kb];
+                                    double lo = sd[ka] > sd[kb] ? sd[kb] : sd[ka];
+                                    if (lo < hi * 0.93) { has_edge = 1; break; }
+                                }
+                            }
+                        }
+                    }
+                }
+                if (has_edge) {
+                    /* Compute 2x4 occupancy/depth gradient; tangent is perpendicular. */
+                    float val[8];
+                    for (int k = 0; k < 8; ++k) {
+                        val[k] = (occ < 8) ? (sd[k] > 0.0 ? 1.0f : 0.0f)
+                                           : (float)(sd[k] / max_depth);
+                    }
+                    float gx = (val[1] - val[0]) + (val[3] - val[2]) +
+                               (val[5] - val[4]) + (val[7] - val[6]);
+                    float gy = ((val[4] + val[5] + val[6] + val[7]) -
+                                (val[0] + val[1] + val[2] + val[3])) * 0.5f;
+                    float gmag = (float)sqrt((double)(gx * gx + gy * gy));
+                    if (gmag > 0.15f) {
+                        etx = -gy / gmag;
+                        ety = gx / gmag;
+                        edge_strength = clamp01(gmag * 0.35f);
+                    }
+                }
+            }
+
+            float max_diff = max_r - min_r;
+            if (max_g - min_g > max_diff) max_diff = max_g - min_g;
+            if (max_b - min_b > max_diff) max_diff = max_b - min_b;
+
+            /* Fast path: uniform interior surface with no edge discontinuity. */
+            if (occ == 8 && max_diff < 0.035f && edge_strength == 0.0f) {
+                const float mr = sum_r * 0.125f;
+                const float mg = sum_g * 0.125f;
+                const float mb = sum_b * 0.125f;
+                const float ml = sum_l * 0.125f;
+                int ri = (int)(clamp01(ml) * 63.0f + 0.5f);
+                if (frame.glyphs) frame.glyphs[idx] = tty_font_density_ramp[ri];
+                if (fg_rgb) fg_rgb[idx] = to_rgb(mr, mg, mb);
+                if (bg_rgb) {
+                    bg_rgb[idx] = dual ? to_rgb(mr * 0.78f, mg * 0.78f, mb * 0.78f) : bg_col;
+                }
+                continue;
+            }
+
+            /* Stage 1: fast 8D luminance screening over all 94 non-space glyphs. */
+            enum { TOP_K = 8 };
+            int top_idx[TOP_K];
+            float top_err[TOP_K];
+            for (int t = 0; t < TOP_K; ++t) {
+                top_idx[t] = 1;
+                top_err[t] = 1e30f;
+            }
+
+            for (int gi = 1; gi < TTY_FONT_GLYPH_COUNT; ++gi) {
+                const TtyGlyphShape *sh = &tty_font_shapes[gi];
+                const float *w = sh->w;
+                float s_wl = w[0]*sl[0] + w[1]*sl[1] + w[2]*sl[2] + w[3]*sl[3] +
+                             w[4]*sl[4] + w[5]*sl[5] + w[6]*sl[6] + w[7]*sl[7];
+                float fg_l, bg_l;
+                if (dual && sh->inv_var > 0.0f) {
+                    float dl = (8.0f * s_wl - sh->sum_w * sum_l) * sh->inv_var;
+                    bg_l = (sum_l - sh->sum_w * dl) * 0.125f;
+                    fg_l = clamp01(bg_l + dl);
+                    bg_l = clamp01(bg_l);
+                } else if (fg_rgb && sh->sum_w2 > 1e-5f) {
+                    bg_l = bg_lum;
+                    fg_l = clamp01(bg_l + (s_wl - bg_l * sh->sum_w) / sh->sum_w2);
+                } else {
+                    bg_l = 0.0f;
+                    fg_l = 1.0f;
+                }
+                const float span = fg_l - bg_l;
+                float err = 0.0f;
+                for (int k = 0; k < 8; ++k) {
+                    float d = (bg_l + w[k] * span) - sl[k];
+                    err += d * d;
+                }
+                if (crease && edge_strength > 0.0f && sh->aniso > 0.45f) {
+                    float align = abs_f(etx * sh->tx + ety * sh->ty);
+                    err *= (1.0f - 0.18f * edge_strength * sh->aniso * align * align);
+                }
+                if (err < top_err[TOP_K - 1]) {
+                    int pos = TOP_K - 1;
+                    while (pos > 0 && err < top_err[pos - 1]) {
+                        top_err[pos] = top_err[pos - 1];
+                        top_idx[pos] = top_idx[pos - 1];
+                        --pos;
+                    }
+                    top_err[pos] = err;
+                    top_idx[pos] = gi;
+                }
+            }
+
+            /* Stage 2: exact perceptual RGB joint (glyph, fg, bg) refinement on top K. */
+            int best_g = top_idx[0];
+            float best_fr = bg_r, best_fg = bg_g, best_fb = bg_b;
+            float best_br = bg_r, best_bg = bg_g, best_bb = bg_b;
+
+            if (fg_rgb || bg_rgb) {
+                float best_err = 1e30f;
+                for (int t = 0; t < TOP_K; ++t) {
+                    const int gi = top_idx[t];
+                    const TtyGlyphShape *sh = &tty_font_shapes[gi];
+                    const float *w = sh->w;
+                    float s_wr = w[0]*sr[0] + w[1]*sr[1] + w[2]*sr[2] + w[3]*sr[3] +
+                                 w[4]*sr[4] + w[5]*sr[5] + w[6]*sr[6] + w[7]*sr[7];
+                    float s_wg = w[0]*sg[0] + w[1]*sg[1] + w[2]*sg[2] + w[3]*sg[3] +
+                                 w[4]*sg[4] + w[5]*sg[5] + w[6]*sg[6] + w[7]*sg[7];
+                    float s_wb = w[0]*sb[0] + w[1]*sb[1] + w[2]*sb[2] + w[3]*sb[3] +
+                                 w[4]*sb[4] + w[5]*sb[5] + w[6]*sb[6] + w[7]*sb[7];
+
+                    float fr, fg, fb, br, bg, bb;
+                    if (dual && sh->inv_var > 0.0f) {
+                        float dr = (8.0f * s_wr - sh->sum_w * sum_r) * sh->inv_var;
+                        float dg = (8.0f * s_wg - sh->sum_w * sum_g) * sh->inv_var;
+                        float db = (8.0f * s_wb - sh->sum_w * sum_b) * sh->inv_var;
+                        br = (sum_r - sh->sum_w * dr) * 0.125f;
+                        bg = (sum_g - sh->sum_w * dg) * 0.125f;
+                        bb = (sum_b - sh->sum_w * db) * 0.125f;
+                        fr = clamp01(br + dr);
+                        fg = clamp01(bg + dg);
+                        fb = clamp01(bb + db);
+                        br = clamp01(br);
+                        bg = clamp01(bg);
+                        bb = clamp01(bb);
+                    } else if (sh->sum_w2 > 1e-5f) {
+                        br = bg_r;
+                        bg = bg_g;
+                        bb = bg_b;
+                        float inv_w2 = 1.0f / sh->sum_w2;
+                        fr = clamp01(br + (s_wr - br * sh->sum_w) * inv_w2);
+                        fg = clamp01(bg + (s_wg - bg * sh->sum_w) * inv_w2);
+                        fb = clamp01(bb + (s_wb - bb * sh->sum_w) * inv_w2);
+                    } else {
+                        br = bg_r; bg = bg_g; bb = bg_b;
+                        fr = sum_r * 0.125f; fg = sum_g * 0.125f; fb = sum_b * 0.125f;
+                    }
+
+                    const float dr = fr - br, dg = fg - bg, db = fb - bb;
+                    float err = 0.0f;
+                    for (int k = 0; k < 8; ++k) {
+                        float er = (br + w[k] * dr) - sr[k];
+                        float eg = (bg + w[k] * dg) - sg[k];
+                        float eb = (bb + w[k] * db) - sb[k];
+                        err += 0.299f * er * er + 0.587f * eg * eg + 0.114f * eb * eb;
+                    }
+                    if (crease && edge_strength > 0.0f && sh->aniso > 0.45f) {
+                        float align = abs_f(etx * sh->tx + ety * sh->ty);
+                        err *= (1.0f - 0.18f * edge_strength * sh->aniso * align * align);
+                    }
+                    if (err < best_err) {
+                        best_err = err;
+                        best_g = gi;
+                        best_fr = fr; best_fg = fg; best_fb = fb;
+                        best_br = br; best_bg = bg; best_bb = bb;
+                    }
+                }
+            }
+
+            if (frame.glyphs) frame.glyphs[idx] = (char)(TTY_FONT_FIRST_CHAR + best_g);
+            if (fg_rgb) fg_rgb[idx] = to_rgb(best_fr, best_fg, best_fb);
+            if (bg_rgb) bg_rgb[idx] = dual ? to_rgb(best_br, best_bg, best_bb) : bg_col;
+        }
+    }
+}
+
+void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
+                       TtyLights lights, const TtySunPass *shadow,
+                       TtySubBuffer sub, TtyRGB *fg_rgb, TtyRGB *bg_rgb,
+                       const TtyShapeOptions *opts) {
+    const int sw = frame.width * TTY_SUB_X;
+    const int sh = frame.height * TTY_SUB_Y;
+    const size_t sub_count = (size_t)sw * (size_t)sh;
+    memset(sub.depth, 0, sub_count * sizeof *sub.depth);
+    TtyFrame sub_frame = {
+        .width = sw,
+        .height = sh,
+        .cell_aspect = frame.cell_aspect * (double)TTY_SUB_Y / (double)TTY_SUB_X,
+        .glyphs = NULL,
+        .depth = sub.depth,
+        .faces = sub.faces,
+    };
+    tty_light(sub_frame, mesh, view, lights, shadow, sub.rgb);
+    tty_solve_shapes(frame, sub, fg_rgb, bg_rgb, opts);
 }

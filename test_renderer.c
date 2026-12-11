@@ -105,7 +105,79 @@ int main(void) {
     tty_clear(f);
     tty_light(f, mesh, overhead, light, NULL, rgb);
     assert(memcmp(forward, f.glyphs, sizeof forward) == 0);
+
+    /* PR-7: Sub-cell shape matching & joint FG/BG color tests (zero heap allocations). */
+    {
+        char g1[1], g2[1];
+        double d1[1];
+        TtyRGB fg1[1], bg1[1], fg2[1], bg2[1];
+        double sub_d[8];
+        unsigned sub_f[8] = {0};
+        TtyRGB sub_c[8];
+        TtyFrame cell = {1, 1, 0.5, g1, d1, NULL};
+        TtySubBuffer sub = {sub_d, sub_f, sub_c};
+        TtyShapeOptions opts = {.dual_color = 1, .crease_boost = 1, .bg_color = {10, 12, 16}};
+        TtyRGB bright = {240, 230, 210};
+
+        /* 1. Empty cell -> space + bg_color. */
+        memset(sub_d, 0, sizeof sub_d);
+        tty_solve_shapes(cell, sub, fg1, bg1, &opts);
+        assert(g1[0] == ' ' && d1[0] == 0.0);
+        assert(fg1[0].r == 10 && bg1[0].r == 10);
+
+        /* 2. Horizontal bottom bar (bottom 2 sub-samples lit) -> '_' and FG/BG separation. */
+        memset(sub_d, 0, sizeof sub_d);
+        sub_d[6] = sub_d[7] = 1.0;
+        sub_c[6] = sub_c[7] = bright;
+        tty_solve_shapes(cell, sub, fg1, bg1, &opts);
+        assert(g1[0] == '_');
+        assert(fg1[0].r > 180 && bg1[0].r < 60);
+
+        /* 3. Deterministic diagonal edges: '/' vs '\' must pick distinct directional glyphs. */
+        memset(sub_d, 0, sizeof sub_d);
+        sub_d[1] = sub_d[3] = sub_d[4] = sub_d[6] = 1.0;
+        sub_c[1] = sub_c[3] = sub_c[4] = sub_c[6] = bright;
+        tty_solve_shapes(cell, sub, fg1, bg1, &opts);
+        char slash_g = g1[0];
+        assert(slash_g != ' ' && slash_g != '_');
+        /* Repeatability check */
+        cell.glyphs = g2;
+        tty_solve_shapes(cell, sub, fg2, bg2, &opts);
+        assert(g2[0] == slash_g && fg2[0].r == fg1[0].r && bg2[0].r == bg1[0].r);
+
+        memset(sub_d, 0, sizeof sub_d);
+        sub_d[0] = sub_d[2] = sub_d[5] = sub_d[7] = 1.0;
+        sub_c[0] = sub_c[2] = sub_c[5] = sub_c[7] = bright;
+        cell.glyphs = g1;
+        tty_solve_shapes(cell, sub, fg1, bg1, &opts);
+        assert(g1[0] != ' ' && g1[0] != slash_g);
+
+        /* 4. Bottom-left L corner -> distinct from '_' and filled face. */
+        memset(sub_d, 0, sizeof sub_d);
+        sub_d[0] = sub_d[2] = sub_d[4] = sub_d[6] = sub_d[7] = 1.0;
+        sub_c[0] = sub_c[2] = sub_c[4] = sub_c[6] = sub_c[7] = bright;
+        tty_solve_shapes(cell, sub, fg1, bg1, &opts);
+        char corner_g = g1[0];
+        assert(corner_g != ' ' && corner_g != '_');
+
+        /* 5. Uniform filled face -> high-density glyph, FG bright, BG smooth fill. */
+        for (int k = 0; k < 8; ++k) { sub_d[k] = 1.0; sub_c[k] = bright; }
+        tty_solve_shapes(cell, sub, fg1, bg1, &opts);
+        assert(g1[0] != ' ' && g1[0] != '_' && g1[0] != corner_g);
+        assert(fg1[0].r >= 235 && bg1[0].r >= 170);
+
+        /* 6. Full 3D tty_render_shaped on 8x8 frame with zero heap allocations. */
+        double s_depth[8 * TTY_SUB_X * 8 * TTY_SUB_Y];
+        unsigned s_faces[8 * TTY_SUB_X * 8 * TTY_SUB_Y];
+        TtyRGB s_rgb[8 * TTY_SUB_X * 8 * TTY_SUB_Y];
+        TtyRGB out_fg[64], out_bg[64];
+        TtySubBuffer sbuf = {s_depth, s_faces, s_rgb};
+        tty_render_shaped(f, mesh, overhead, light, NULL, sbuf, out_fg, out_bg, &opts);
+        assert(f.glyphs[3 * 8 + 4] != ' ' && f.depth[3 * 8 + 4] > 0.0);
+        assert(f.glyphs[0] == ' ' && f.depth[0] == 0.0);
+    }
+
     rendering = 0;
     assert(cells[0] == '!' && cells[65] == '!' && depths[0] == -1 && depths[65] == -1);
-    puts("PASS: depth, shared edges, clipping, bounds, sun shadows, night lamp, and no heap calls");
+    puts("PASS: depth, shared edges, clipping, bounds, sun shadows, night lamp, shape matching, FG/BG color, and no heap calls");
 }

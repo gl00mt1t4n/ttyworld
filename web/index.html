@@ -9,11 +9,13 @@
 </head>
 <body>
   <main>
-    <pre id="view" tabindex="0" aria-label="ASCII contour view of a 3D model" aria-describedby="keys"></pre>
+    <pre id="view" tabindex="0" aria-label="ASCII view of a 3D model" aria-describedby="keys"></pre>
+    <canvas id="canvas" tabindex="0" aria-label="Shaped FG/BG ASCII view of a 3D model" aria-describedby="keys" hidden></canvas>
     <aside class="hud" aria-label="ttyworld" hidden>
     <h1>ttyworld</h1>
     <section class="controls" aria-label="Viewer controls">
       <label>Scene <select id="scene"><option value="taj_mahal">Taj Mahal</option><option value="purdue">Purdue pilot</option><option value="observatory">Observatory</option><option value="beacon">Beacon</option><option value="local" disabled>Local OBJ</option></select></label>
+      <label>Mode <select id="mode"><option value="shaped">Shaped FG/BG</option><option value="contours">Contours</option></select></label>
       <label>Open local OBJ <input id="file" type="file" accept=".obj"></label>
       <button id="reset" type="button">Reset view</button>
     </section>
