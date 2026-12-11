@@ -13,7 +13,7 @@ const file = document.querySelector('#file');
 const status = document.querySelector('#status');
 const keysHelp = document.querySelector('#keys');
 const lineHeight = 16;
-let shapedCellPx = Number(densitySelect?.value) || 12;
+let shapedCellPx = Number(densitySelect?.value) || 14;
 let floor;
 
 const probe = globalThis.ttyworldProbe;
@@ -118,28 +118,52 @@ function draw(time) {
     const ox = Math.floor((width - cols * cellW) * 0.5);
     const oy = Math.floor((height - rows * cellH) * 0.5);
     ctx.font = `600 ${fontPx}px ${fontFamily}`;
-    ctx.textAlign = 'center';
+    ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    const halfW = cellW * 0.5;
     const midY = cellH * 0.52;
-    let lastBg = '', lastFg = '';
-    for (let r = 0, i = 0; r < rows; r++) {
+    /* Pass 1: horizontal run-batched background rects (avoids fillStyle thrash). */
+    let lastStyle = '';
+    for (let r = 0, rowOff = 0; r < rows; r++, rowOff += cols) {
       const py = oy + r * cellH;
-      for (let c = 0; c < cols; c++, i++) {
-        const g = glyphs[i];
-        const j = i * 3;
+      let c = 0;
+      while (c < cols) {
+        const j = (rowOff + c) * 3;
         const br = bg[j], bgc = bg[j + 1], bb = bg[j + 2];
-        const px = ox + c * cellW;
-        if (br | bgc | bb) {
-          const style = `rgb(${br},${bgc},${bb})`;
-          if (style !== lastBg) { ctx.fillStyle = style; lastBg = style; lastFg = ''; }
-          ctx.fillRect(px, py, cellW + 0.5, cellH + 0.5);
+        if ((br | bgc | bb) === 0) { c++; continue; }
+        let end = c + 1;
+        while (end < cols) {
+          const k = (rowOff + end) * 3;
+          if (bg[k] !== br || bg[k + 1] !== bgc || bg[k + 2] !== bb) break;
+          end++;
         }
-        if (g !== 32) {
-          const style = `rgb(${fg[j]},${fg[j + 1]},${fg[j + 2]})`;
-          if (style !== lastFg) { ctx.fillStyle = style; lastFg = style; lastBg = ''; }
-          ctx.fillText(String.fromCharCode(g), px + halfW, py + midY);
+        const style = `rgb(${br},${bgc},${bb})`;
+        if (style !== lastStyle) { ctx.fillStyle = style; lastStyle = style; }
+        ctx.fillRect(ox + c * cellW, py, (end - c) * cellW + 0.5, cellH + 0.5);
+        c = end;
+      }
+    }
+    /* Pass 2: horizontal run-batched monospace foreground strings. */
+    for (let r = 0, rowOff = 0; r < rows; r++, rowOff += cols) {
+      const py = oy + r * cellH + midY;
+      let c = 0;
+      while (c < cols) {
+        if (glyphs[rowOff + c] === 32) { c++; continue; }
+        const j = (rowOff + c) * 3;
+        const fr = fg[j], fgc = fg[j + 1], fb = fg[j + 2];
+        let run = String.fromCharCode(glyphs[rowOff + c]);
+        let end = c + 1;
+        while (end < cols) {
+          const g = glyphs[rowOff + end];
+          if (g === 32) break;
+          const k = (rowOff + end) * 3;
+          if (fg[k] !== fr || fg[k + 1] !== fgc || fg[k + 2] !== fb) break;
+          run += String.fromCharCode(g);
+          end++;
         }
+        const style = `rgb(${fr},${fgc},${fb})`;
+        if (style !== lastStyle) { ctx.fillStyle = style; lastStyle = style; }
+        ctx.fillText(run, ox + c * cellW, py);
+        c = end;
       }
     }
     if (keys.size) redraw();

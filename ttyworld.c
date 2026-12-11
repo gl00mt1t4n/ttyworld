@@ -257,7 +257,7 @@ void tty_solve_shapes(TtyFrame frame, TtySubBuffer sub,
             double max_depth = 0.0;
             unsigned best_face = 0;
 
-            float sum_r = 0.0f, sum_g = 0.0f, sum_b = 0.0f, sum_l = 0.0f;
+            float sum_r = 0.0f, sum_g = 0.0f, sum_b = 0.0f, sum_l = 0.0f, sum_l2 = 0.0f;
             float min_r = 1.0f, max_r = 0.0f;
             float min_g = 1.0f, max_g = 0.0f;
             float min_b = 1.0f, max_b = 0.0f;
@@ -295,6 +295,7 @@ void tty_solve_shapes(TtyFrame frame, TtySubBuffer sub,
                     sum_g += g;
                     sum_b += b;
                     sum_l += l;
+                    sum_l2 += l * l;
                     if (r < min_r) min_r = r;
                     if (r > max_r) max_r = r;
                     if (g < min_g) min_g = g;
@@ -380,8 +381,8 @@ void tty_solve_shapes(TtyFrame frame, TtySubBuffer sub,
                 continue;
             }
 
-            /* Stage 1: fast 8D luminance screening over all 94 non-space glyphs. */
-            enum { TOP_K = 8 };
+            /* Stage 1: fast O(1) closed-form 8D luminance screening over all 94 non-space glyphs. */
+            enum { TOP_K = 4 };
             int top_idx[TOP_K];
             float top_err[TOP_K];
             for (int t = 0; t < TOP_K; ++t) {
@@ -408,11 +409,10 @@ void tty_solve_shapes(TtyFrame frame, TtySubBuffer sub,
                     fg_l = 1.0f;
                 }
                 const float span = fg_l - bg_l;
-                float err = 0.0f;
-                for (int k = 0; k < 8; ++k) {
-                    float d = (bg_l + w[k] * span) - sl[k];
-                    err += d * d;
-                }
+                /* Exact algebraic expansion of sum_k (bg_l + span*w[k] - sl[k])^2: */
+                float err = sum_l2 + 8.0f * bg_l * bg_l + span * span * sh->sum_w2
+                          + 2.0f * (bg_l * span * sh->sum_w - bg_l * sum_l - span * s_wl);
+                if (err < 0.0f) err = 0.0f;
                 if (crease && edge_strength > 0.0f && sh->aniso > 0.45f) {
                     float align = abs_f(etx * sh->tx + ety * sh->ty);
                     err *= (1.0f - 0.18f * edge_strength * sh->aniso * align * align);
@@ -504,20 +504,56 @@ void tty_solve_shapes(TtyFrame frame, TtySubBuffer sub,
 
 void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
                        TtyLights lights, const TtySunPass *shadow,
-                       TtySubBuffer sub, TtyRGB *fg_rgb, TtyRGB *bg_rgb,
+                       TtySubBuffer sbuf, TtyRGB *fg_rgb, TtyRGB *bg_rgb,
                        const TtyShapeOptions *opts) {
     const int sw = frame.width * TTY_SUB_X;
     const int sh = frame.height * TTY_SUB_Y;
     const size_t sub_count = (size_t)sw * (size_t)sh;
-    memset(sub.depth, 0, sub_count * sizeof *sub.depth);
+    memset(sbuf.depth, 0, sub_count * sizeof *sbuf.depth);
     TtyFrame sub_frame = {
         .width = sw,
         .height = sh,
         .cell_aspect = frame.cell_aspect * (double)TTY_SUB_Y / (double)TTY_SUB_X,
         .glyphs = NULL,
-        .depth = sub.depth,
-        .faces = sub.faces,
+        .depth = sbuf.depth,
+        .faces = sbuf.faces,
     };
-    tty_light(sub_frame, mesh, view, lights, shadow, sub.rgb);
-    tty_solve_shapes(frame, sub, fg_rgb, bg_rgb, opts);
+    if (sbuf.faces) {
+        /* Deferred shading: rasterize depth + face IDs first (no overdraw shading),
+           then shade only visible sub-samples with cached face normals. */
+        Camera cam = camera_for(view);
+        draw(sub_frame, mesh, cam, NULL);
+        lights.sun = shadow ? shadow->sun : unit(lights.sun);
+        Shading s = {.camera = cam, .lights = lights, .shadow = shadow, .rgb = sbuf.rgb};
+        TtyVertex t0 = cam.target;
+        TtyVertex eye = {
+            t0.x + cam.sy * cam.cp * cam.distance,
+            t0.y - cam.sp * cam.distance,
+            t0.z - cam.cy * cam.cp * cam.distance,
+        };
+        unsigned last_face = ~0u;
+        for (int y = 0; y < sh; ++y) {
+            size_t row = (size_t)y * (size_t)sw;
+            for (int x = 0; x < sw; ++x) {
+                size_t i = row + (size_t)x;
+                double d = sbuf.depth[i];
+                if (d == 0.0) continue;
+                unsigned face = sbuf.faces[i];
+                if (face != last_face) {
+                    last_face = face;
+                    TtyTriangle t = mesh.triangles[face];
+                    TtyVertex v0 = mesh.vertices[t.a];
+                    TtyVertex v1 = mesh.vertices[t.b];
+                    TtyVertex v2 = mesh.vertices[t.c];
+                    TtyVertex n = unit(cross(sub(v1, v0), sub(v2, v0)));
+                    if (dot(n, sub(eye, v0)) < 0) n = (TtyVertex){-n.x, -n.y, -n.z};
+                    s.normal = n;
+                }
+                (void)shade(sub_frame, &s, x, y, d, i);
+            }
+        }
+    } else {
+        tty_light(sub_frame, mesh, view, lights, shadow, sbuf.rgb);
+    }
+    tty_solve_shapes(frame, sbuf, fg_rgb, bg_rgb, opts);
 }

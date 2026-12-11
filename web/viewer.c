@@ -21,6 +21,10 @@ static double shadow_depth[128 * 128];
 static ObjMesh models[2];
 static double model_extent[2] = {7.0, 7.0};
 static unsigned active;
+static unsigned mesh_version;
+static unsigned shadow_version;
+static double shadow_sun_x, shadow_sun_y, shadow_sun_z;
+static TtySunPass cached_sun;
 
 
 void *memset(void *dst, int value, size_t n) {
@@ -65,6 +69,7 @@ EXPORT(load) size_t load(size_t bytes, int built_in) {
     }
     model_extent[active ^ 1] = fmin(200.0, ext * 1.25);
     active ^= 1;
+    ++mesh_version;
     return 0;
 }
 
@@ -90,14 +95,21 @@ EXPORT(render_shaped) void render_shaped(int cols, int rows, double aspect,
                       .glyphs = out_glyphs, .depth = out_depth, .faces = NULL};
     TtyView view = {yaw, pitch, distance, {x, y, z}};
     TtyLights lights = {.sun = {sun_x, sun_y, sun_z}, .ambient = 0.06, .direct = 0.60};
-    TtySunPass sun = tty_shadow(mesh, lights.sun,
+    if (shadow_version != mesh_version ||
+        shadow_sun_x != sun_x || shadow_sun_y != sun_y || shadow_sun_z != sun_z) {
+        cached_sun = tty_shadow(mesh, lights.sun,
                                 (TtyShadow){shadow_depth, 128, model_extent[active]});
+        shadow_version = mesh_version;
+        shadow_sun_x = sun_x;
+        shadow_sun_y = sun_y;
+        shadow_sun_z = sun_z;
+    }
     TtySubBuffer sub = {depth, faces, sub_rgb};
     TtyShapeOptions opts = {
         .dual_color = dual_color,
         .crease_boost = crease_boost,
         .bg_color = {0, 0, 0},
     };
-    tty_render_shaped(frame, mesh, view, lights, &sun, sub, out_fg,
+    tty_render_shaped(frame, mesh, view, lights, &cached_sun, sub, out_fg,
                       dual_color ? out_bg : NULL, &opts);
 }
