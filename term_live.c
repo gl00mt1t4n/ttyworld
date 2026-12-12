@@ -146,7 +146,7 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
     if (walk_speed < 1.2) walk_speed = 1.2;
     TtyView view;
     if (is_hd_obs == 2) {
-        view = (TtyView){.yaw = -1.57, .pitch = 0.06, .distance = 0.0, .target = {-8.5, 2.2, 0.0}};
+        view = (TtyView){.yaw = -1.57, .pitch = 0.06, .distance = 0.0, .target = {-8.5, 1.65, 0.0}};
     } else if (is_hd_obs) {
         view = (TtyView){.yaw = 0.0, .pitch = 0.04, .distance = 0.0, .target = {0.0, 1.65, -8.0}};
     } else if (is_hd_taj) {
@@ -155,6 +155,9 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
         view = (TtyView){.yaw = 0.0, .pitch = 0.06, .distance = 0.0,
                          .target = {0.0, model_extent * 0.05, -model_extent * 1.45}};
     }
+    double floor_y = view.target.y;
+    double vel_y = 0.0;
+    int on_ground = 1, jumps_used = 0, flying = 0, prev_space = 0;
     int preset = 0;
     int style_mode = 0;
     int palette = 0;
@@ -182,7 +185,6 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
     };
 
     static const char *const preset_names[3] = {"Day", "Sunset", "Night"};
-    static const char *const style_names[5] = {"Neutral", "Blueprint", "Painterly", "Cyberpunk", "Roguelike"};
     static const char *const mode_names[4] = {"Classic", "Hybrid2x", "Pixels2x", "PureASCII"};
     static const char *const pal_names[6] = {"Full", "Sandstone", "Moonlit", "AmberCRT", "Blueprint", "PICO-8"};
 
@@ -265,7 +267,8 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
                             else if (ch == 'a') { k_a = pressed; if (pressed) t_a = now; }
                             else if (ch == 'd') { k_d = pressed; if (pressed) t_d = now; }
                             else if (ch == ' ' || ch == 'e' || ch == 'r') { k_up = pressed; if (pressed) t_up = now; }
-                            else if (ch == 57441 || ch == 57447 || ch == 'c' || ch == 'f') { k_dn = pressed; if (pressed) t_dn = now; }
+                            else if (ch == 57441 || ch == 57447 || ch == 'c') { k_dn = pressed; if (pressed) t_dn = now; }
+                            else if (ch == 'f' && ev == 1) { if (flying) { flying = 0; on_ground = 0; vel_y = 0.0; } }
                             else if (ch == 'j') { k_yl = pressed; if (pressed) t_yl = now; }
                             else if (ch == 'l') { k_yr = pressed; if (pressed) t_yr = now; }
                             else if (ch == 'i') { k_pu = pressed; if (pressed) t_pu = now; }
@@ -300,7 +303,8 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
                 else if (c == 'a' || c == 'A') t_a = now;
                 else if (c == 'd' || c == 'D') t_d = now;
                 else if (c == ' ' || c == 'e' || c == 'E' || c == 'r' || c == 'R') t_up = now;
-                else if (c == 'c' || c == 'C' || c == 'f' || c == 'F') t_dn = now;
+                else if (c == 'c' || c == 'C') t_dn = now;
+                else if (c == 'f' || c == 'F') { if (flying) { flying = 0; on_ground = 0; vel_y = 0.0; } }
                 else if (c == 'j' || c == 'J') t_yl = now;
                 else if (c == 'l' || c == 'L') t_yr = now;
                 else if (c == 'i' || c == 'I') t_pu = now;
@@ -339,8 +343,25 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
         int is_pu = kitty_kbd ? k_pu : (now - t_pu < hold);
         int is_pd = kitty_kbd ? k_pd : (now - t_pd < hold);
 
+        /* Jump -> Double Jump -> Triple Jump = Flight (identical to browser). */
+        if (is_up && !prev_space && !flying) {
+            if (on_ground) {
+                vel_y = 6.2;
+                on_ground = 0;
+                jumps_used = 1;
+            } else if (jumps_used == 1) {
+                vel_y = 5.8;
+                jumps_used = 2;
+            } else {
+                flying = 1;
+                vel_y = 0.0;
+                jumps_used = 3;
+            }
+        }
+        prev_space = is_up;
+
         int any_input = is_w || is_s || is_a || is_d || is_up || is_dn ||
-                        is_yl || is_yr || is_pu || is_pd || mouse_down;
+                        is_yl || is_yr || is_pu || is_pd || mouse_down || !on_ground;
         if (any_input) active_until = now + 0.35;
 
         double look_spd = 1.6 * dt;
@@ -351,18 +372,42 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
 
         double fwd = (double)is_w - (double)is_s;
         double strafe = (double)is_d - (double)is_a;
-        double vert = (double)is_up - (double)is_dn;
-        if (fwd != 0.0 || strafe != 0.0 || vert != 0.0) {
-            double mag = sqrt(fwd * fwd + strafe * strafe);
-            if (mag > 1.0) { fwd /= mag; strafe /= mag; }
-            double sy = sin(view.yaw), cy = cos(view.yaw);
-            double step = walk_speed * dt;
-            TtyVertex delta = {
-                (-sy * fwd + cy * strafe) * step,
-                vert * step * 0.8,
-                (cy * fwd + sy * strafe) * step,
-            };
-            view.target = tty_collide_move_chunks(mesh, &chunk_grid, view.target, delta, 0.26, 0.22);
+        double fly_vert = flying ? ((double)is_up - (double)is_dn) : 0.0;
+        double mag = sqrt(fwd * fwd + strafe * strafe);
+        if (mag > 1.0) { fwd /= mag; strafe /= mag; }
+        double sy = sin(view.yaw), cy = cos(view.yaw);
+        double step = walk_speed * dt;
+        double dx = (-sy * fwd + cy * strafe) * step;
+        double dz = (cy * fwd + sy * strafe) * step;
+        double dy = 0.0;
+        if (flying) {
+            dy = fly_vert * step * 0.9;
+        } else {
+            vel_y -= 18.0 * dt;
+            dy = vel_y * dt;
+        }
+        if (dx != 0.0 || dy != 0.0 || dz != 0.0) {
+            double prev_y = view.target.y;
+            TtyVertex delta = {dx, dy, dz};
+            TtyVertex next_p = tty_collide_move_chunks(mesh, &chunk_grid, view.target, delta, 0.26, flying ? 0.0 : 0.24);
+            if (next_p.y < floor_y) {
+                next_p.y = floor_y;
+                if (flying && fly_vert < 0.0) flying = 0;
+                vel_y = 0.0;
+                on_ground = 1;
+                jumps_used = 0;
+            } else if (!flying) {
+                if (dy < 0.0 && next_p.y > prev_y + dy + 1e-4) {
+                    vel_y = 0.0;
+                    on_ground = 1;
+                    jumps_used = 0;
+                } else if (dy > 0.0 && next_p.y < prev_y + dy - 1e-4) {
+                    vel_y = 0.0;
+                } else if (fabs(next_p.y - floor_y) > 1e-4) {
+                    on_ground = 0;
+                }
+            }
+            view.target = next_p;
         }
         if (view.pitch < -1.35) view.pitch = -1.35;
         if (view.pitch > 1.35) view.pitch = 1.35;
@@ -524,11 +569,12 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
             }
         }
         size_t pos = (size_t)(p - out_buf);
+        const char *move_tag = flying ? "FLY" : (on_ground ? "WALK" : (jumps_used >= 2 ? "JUMP2" : "JUMP1"));
         pos += (size_t)snprintf(
             out_buf + pos, out_cap - pos,
-            "\033[%d;1H\033[0m\033[K\033[7m ttyworld \033[0m %s | %s | %.0ffps | %s | %s | %s | WASD Space/Shift Mouse/Arrows M:mode P:palette 1-3:time Q:quit\033[?2026l",
-            rows + 1, label, mode_names[present_mode], fps,
-            preset_names[preset], pal_names[palette], style_names[style_mode]);
+            "\033[%d;1H\033[0m\033[K\033[7m ttyworld \033[0m %s | %s | %s | %.0ffps | %s | %s | WASD Space(1/2/3=fly) F:drop M:mode P:pal 1-3:time Q:quit\033[?2026l",
+            rows + 1, label, move_tag, mode_names[present_mode], fps,
+            preset_names[preset], pal_names[palette]);
 
         write_all(STDOUT_FILENO, out_buf, pos);
         /* Adaptive frame pacing: up to 120 FPS (8.33ms) while moving/looking,

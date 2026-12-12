@@ -57,7 +57,7 @@ syncSurface();
 
 async function openRenderer() {
   const start = probe && now();
-  const response = await fetch(new URL('ttyworld.wasm?v=7', import.meta.url));
+  const response = await fetch(new URL('ttyworld.wasm?v=8', import.meta.url));
   if (!response.ok) throw new Error(`Renderer HTTP ${response.status}`);
   const bytes = await response.arrayBuffer();
   const fetched = probe && now();
@@ -78,6 +78,8 @@ function loadMesh(wasm, bytes, builtIn) {
 let wasm, selected = 'taj_mahal_hd', request = 0, pending = 0;
 let camera, currentTime, pointer;
 let metricScene, ground;
+let floorY = 0, velY = 0, onGround = true, jumpsUsed = 0, flying = false;
+const GRAVITY = 18.0, JUMP_VEL_1 = 6.2, JUMP_VEL_2 = 5.8;
 const keys = new Set(), commands = new Set(['w','a','s','d',' ','Shift','ArrowLeft','ArrowRight','ArrowUp','ArrowDown']);
 
 function resetView() {
@@ -86,7 +88,7 @@ function resetView() {
   } else if (selected === 'observatory' || selected === 'observatory_hd') {
     camera = {yaw: 0, pitch: .04, distance: 0, x: 0, y: 1.65, z: -8};
   } else if (selected === 'sponza') {
-    camera = {yaw: -1.57, pitch: .06, distance: 0, x: -8.5, y: 2.2, z: 0};
+    camera = {yaw: -1.57, pitch: .06, distance: 0, x: -8.5, y: 1.65, z: 0};
   } else if (selected === 'taj_mahal_hd') {
     camera = {yaw: 0, pitch: .08, distance: 0, x: 0, y: -.35, z: -4.2};
   } else if (selected === 'taj_mahal') {
@@ -94,7 +96,12 @@ function resetView() {
   } else {
     camera = {yaw: -.65, pitch: -.22, distance: 0, x: -2.0, y: .8, z: -2.6};
   }
-  keysHelp.textContent = 'Focus the view. Walk with WASD, Space up, Shift down. Look with arrows or drag. Press H for HUD.';
+  floorY = camera.y;
+  velY = 0;
+  onGround = true;
+  jumpsUsed = 0;
+  flying = false;
+  keysHelp.textContent = 'WASD: walk | Space: jump / 2x double-jump / 3x fly | Shift: descend | F: drop | Mouse/Arrows: look | H: HUD';
   redraw();
 }
 
@@ -102,27 +109,70 @@ function draw(time) {
   pending = 0;
   if (!camera) return;
   const start = probe?.record && now();
-  if (keys.size) {
+  const physicsActive = keys.size > 0 || !onGround;
+  if (physicsActive) {
     const seconds = currentTime === undefined ? 0 : Math.min(.05, (time-currentTime)/1000);
     const active = key => Number(keys.has(key));
     look(camera, (active('ArrowLeft')-active('ArrowRight'))*seconds*1.6,
                  (active('ArrowUp')-active('ArrowDown'))*seconds*1.6);
     const fwd = active('w') - active('s');
     const side = active('d') - active('a');
-    const vert = active(' ') - active('Shift');
+    const flyVert = flying ? (active(' ') - active('Shift')) : 0;
+    const speed = 3.2;
     if (metricScene) {
-      move(camera, fwd, side, seconds, ground, vert);
-    } else if (fwd || side || vert) {
-      const speed = 3.0;
+      move(camera, fwd, side, seconds, ground, flyVert);
+      if (!flying) {
+        velY -= GRAVITY * seconds;
+        camera.y += velY * seconds;
+        if (camera.y <= floorY) {
+          camera.y = floorY;
+          velY = 0;
+          onGround = true;
+          jumpsUsed = 0;
+        }
+      } else if (camera.y <= floorY && flyVert < 0) {
+        camera.y = floorY;
+        flying = false;
+        onGround = true;
+        jumpsUsed = 0;
+      }
+    } else {
       const mag = Math.hypot(fwd, side) || 1;
       const s = Math.sin(camera.yaw), c = Math.cos(camera.yaw);
-      const dx = (side * c - fwd * s) * speed * seconds / mag;
-      const dz = (fwd * c + side * s) * speed * seconds / mag;
-      const dy = vert * speed * 0.85 * seconds;
-      wasm.move_player(camera.x, camera.y, camera.z, dx, dy, dz, 0.26, 0.22);
-      camera.x = wasm.moved_x();
-      camera.y = wasm.moved_y();
-      camera.z = wasm.moved_z();
+      const dx = (fwd || side) ? (side * c - fwd * s) * speed * seconds / mag : 0;
+      const dz = (fwd || side) ? (fwd * c + side * s) * speed * seconds / mag : 0;
+      let dy = 0;
+      if (flying) {
+        dy = flyVert * speed * 0.9 * seconds;
+      } else {
+        velY -= GRAVITY * seconds;
+        dy = velY * seconds;
+      }
+      if (dx || dy || dz) {
+        const prevY = camera.y;
+        wasm.move_player(camera.x, camera.y, camera.z, dx, dy, dz, 0.26, flying ? 0.0 : 0.24);
+        camera.x = wasm.moved_x();
+        let ny = wasm.moved_y();
+        camera.z = wasm.moved_z();
+        if (ny < floorY) {
+          ny = floorY;
+          if (flying && flyVert < 0) flying = false;
+          velY = 0;
+          onGround = true;
+          jumpsUsed = 0;
+        } else if (!flying) {
+          if (dy < 0 && ny > prevY + dy + 1e-4) {
+            velY = 0;
+            onGround = true;
+            jumpsUsed = 0;
+          } else if (dy > 0 && ny < prevY + dy - 1e-4) {
+            velY = 0;
+          } else if (Math.abs(ny - floorY) > 1e-4) {
+            onGround = false;
+          }
+        }
+        camera.y = ny;
+      }
     }
     currentTime = time;
   } else currentTime = undefined;
@@ -236,7 +286,7 @@ function draw(time) {
         }
       }
     }
-    if (keys.size) redraw();
+    if (keys.size || !onGround) redraw();
     return;
   }
 
@@ -263,7 +313,7 @@ function draw(time) {
     contourMs: contoured - rasterized, assignmentMs: now() - contoured,
     triangles: wasm.triangle_count(), samples: count, changed,
   });
-  if (keys.size) redraw();
+  if (keys.size || !onGround) redraw();
 }
 
 function redraw() { if (!pending) pending = requestAnimationFrame(draw); }
@@ -398,13 +448,38 @@ try {
       hud.hidden = !hud.hidden;
       return;
     }
+    if (key === 'f' && !event.ctrlKey && !event.altKey && !event.metaKey) {
+      if (flying) {
+        flying = false;
+        onGround = false;
+        velY = 0;
+        status.textContent = 'Walking mode (gravity on)';
+        redraw();
+      }
+      return;
+    }
     if (!commands.has(key) || event.ctrlKey || event.altKey || event.metaKey) return;
     if (document.activeElement && document.activeElement !== document.body &&
         document.activeElement !== view && document.activeElement !== canvas) {
       document.activeElement.blur();
     }
     event.preventDefault();
-    if (!keys.size) currentTime = undefined;
+    if (key === ' ' && !event.repeat && !flying) {
+      if (onGround) {
+        velY = JUMP_VEL_1;
+        onGround = false;
+        jumpsUsed = 1;
+      } else if (jumpsUsed === 1) {
+        velY = JUMP_VEL_2;
+        jumpsUsed = 2;
+      } else {
+        flying = true;
+        velY = 0;
+        jumpsUsed = 3;
+        status.textContent = 'Flight mode ON (Space: up, Shift: down, F: drop)';
+      }
+    }
+    if (!keys.size && onGround) currentTime = undefined;
     keys.add(key);
     redraw();
   });

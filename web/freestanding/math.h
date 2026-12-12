@@ -5,7 +5,9 @@
 #define isfinite __builtin_isfinite
 #define fabs __builtin_fabs
 #define floor __builtin_floor
+#define floorf __builtin_floorf
 #define ceil __builtin_ceil
+#define ceilf __builtin_ceilf
 #define sqrt __builtin_sqrt
 
 double cos(double), sin(double), pow(double, double);

@@ -252,6 +252,73 @@ static Camera camera_for(TtyView view) {
                     view.distance, view.target};
 }
 
+typedef struct { float x, y, inv_z; } ScreenVertexF;
+
+/* Juan Pineda / ryg incremental DDA half-space depth+face rasterizer (float, zero shading branch). */
+static void raster_depth_dda(double *restrict depth_buf, unsigned *restrict face_buf,
+                             int fw, int fh,
+                             ScreenVertexF a, ScreenVertexF b, ScreenVertexF c, unsigned face) {
+    float min_x = a.x < b.x ? (a.x < c.x ? a.x : c.x) : (b.x < c.x ? b.x : c.x);
+    float max_x = a.x > b.x ? (a.x > c.x ? a.x : c.x) : (b.x > c.x ? b.x : c.x);
+    int left = (int)ceilf(min_x - 0.5f);
+    int right = (int)floorf(max_x - 0.5f);
+    if (left < 0) left = 0;
+    if (right >= fw) right = fw - 1;
+    if (left > right) return;
+
+    float min_y = a.y < b.y ? (a.y < c.y ? a.y : c.y) : (b.y < c.y ? b.y : c.y);
+    float max_y = a.y > b.y ? (a.y > c.y ? a.y : c.y) : (b.y > c.y ? b.y : c.y);
+    int top = (int)ceilf(min_y - 0.5f);
+    int bottom = (int)floorf(max_y - 0.5f);
+    if (top < 0) top = 0;
+    if (bottom >= fh) bottom = fh - 1;
+    if (top > bottom) return;
+
+    float area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+    if (area == 0.0f) return;
+    if (area < 0.0f) { ScreenVertexF tmp = b; b = c; c = tmp; area = -area; }
+    float inv_area = 1.0f / area;
+
+    /* Edge step deltas: E_ij(x, y) = (x_j - x_i)(y - y_i) - (y_j - y_i)(x - x_i) */
+    float du_x = -(c.y - b.y), du_y = (c.x - b.x);
+    float dv_x = -(a.y - c.y), dv_y = (a.x - c.x);
+    float dw_x = -(b.y - a.y), dw_y = (b.x - a.x);
+
+    /* Top-left fill-rule bias so shared edges never crack or double-draw. */
+    float px0 = (float)left + 0.5f;
+    float py0 = (float)top + 0.5f;
+    float u_row = (c.x - b.x) * (py0 - b.y) - (c.y - b.y) * (px0 - b.x);
+    float v_row = (a.x - c.x) * (py0 - c.y) - (a.y - c.y) * (px0 - c.x);
+    float w_row = (b.x - a.x) * (py0 - a.y) - (b.y - a.y) * (px0 - a.x);
+
+    float dz_x = (du_x * a.inv_z + dv_x * b.inv_z + dw_x * c.inv_z) * inv_area;
+    float dz_y = (du_y * a.inv_z + dv_y * b.inv_z + dw_y * c.inv_z) * inv_area;
+    float z_row = (u_row * a.inv_z + v_row * b.inv_z + w_row * c.inv_z) * inv_area;
+
+    for (int y = top; y <= bottom; ++y) {
+        float u = u_row, v = v_row, w = w_row, z = z_row;
+        double *restrict drow = depth_buf + (size_t)y * (size_t)fw;
+        unsigned *restrict frow = face_buf ? (face_buf + (size_t)y * (size_t)fw) : NULL;
+        for (int x = left; x <= right; ++x) {
+            if (u >= 0.0f && v >= 0.0f && w >= 0.0f) {
+                double zd = (double)z;
+                if (zd > drow[x]) {
+                    drow[x] = zd;
+                    if (frow) frow[x] = face;
+                }
+            }
+            u += du_x;
+            v += dv_x;
+            w += dw_x;
+            z += dz_x;
+        }
+        u_row += du_y;
+        v_row += dv_y;
+        w_row += dw_y;
+        z_row += dz_y;
+    }
+}
+
 static void draw_chunks(TtyFrame frame, TtyMesh mesh, const TtyChunkGrid *grid,
                         Camera camera, Shading *shading) {
     if (!grid || grid->chunk_count == 0 || !grid->chunks || !grid->tri_indices) {
@@ -265,6 +332,16 @@ static void draw_chunks(TtyFrame frame, TtyMesh mesh, const TtyChunkGrid *grid,
     double tz = camera.distance - (sp * t0.y + cp * z0);
     TtyVertex eye = {t0.x + sy * cp * camera.distance, t0.y - sp * camera.distance,
                      t0.z - cy * cp * camera.distance};
+
+    /* Precomputed 3x4 float camera matrix + screen projection constants (avoids per-vertex divides). */
+    const float m00 = (float)cy,         m02 = (float)sy,          m03 = (float)tx;
+    const float m10 = (float)(sp * sy),  m11 = (float)cp,          m12 = (float)(-sp * cy), m13 = (float)ty;
+    const float m20 = (float)(-cp * sy), m21 = (float)sp,          m22 = (float)(cp * cy),  m23 = (float)tz;
+    const float hw = (float)frame.width * 0.5f;
+    const float hh = (float)frame.height * 0.5f;
+    const float proj_y = hh;
+    const float proj_x = (float)((double)frame.height * 0.5 / frame.cell_aspect);
+    const int use_fast_dda = (shading == NULL);
 
     /* Exact camera-space frustum half-slopes (with small epsilon margin). */
     const double hx = ((double)frame.width * frame.cell_aspect / (double)frame.height) * 1.01;
@@ -372,6 +449,31 @@ static void draw_chunks(TtyFrame frame, TtyMesh mesh, const TtyChunkGrid *grid,
             if (occluded) continue;
         }
         const unsigned end = ch->start + ch->count;
+        if (use_fast_dda && no_clip) {
+            const TtyVertex *restrict verts = mesh.vertices;
+            const TtyTriangle *restrict tris = mesh.triangles;
+            const unsigned *restrict tids = grid->tri_indices;
+            for (unsigned k = ch->start; k < end; ++k) {
+                unsigned fi = tids[k];
+                TtyTriangle t = tris[fi];
+                TtyVertex va = verts[t.a], vb = verts[t.b], vc = verts[t.c];
+                float az = m20 * (float)va.x + m21 * (float)va.y + m22 * (float)va.z + m23;
+                float bz = m20 * (float)vb.x + m21 * (float)vb.y + m22 * (float)vb.z + m23;
+                float cz = m20 * (float)vc.x + m21 * (float)vc.y + m22 * (float)vc.z + m23;
+                float ax = m00 * (float)va.x + m02 * (float)va.z + m03;
+                float bx = m00 * (float)vb.x + m02 * (float)vb.z + m03;
+                float cx = m00 * (float)vc.x + m02 * (float)vc.z + m03;
+                float ay = m10 * (float)va.x + m11 * (float)va.y + m12 * (float)va.z + m13;
+                float by = m10 * (float)vb.x + m11 * (float)vb.y + m12 * (float)vb.z + m13;
+                float cy_v = m10 * (float)vc.x + m11 * (float)vc.y + m12 * (float)vc.z + m13;
+                float ia = 1.0f / az, ib = 1.0f / bz, ic = 1.0f / cz;
+                ScreenVertexF sa = {hw + ax * proj_x * ia, hh - ay * proj_y * ia, ia};
+                ScreenVertexF sb = {hw + bx * proj_x * ib, hh - by * proj_y * ib, ib};
+                ScreenVertexF sc = {hw + cx * proj_x * ic, hh - cy_v * proj_y * ic, ic};
+                raster_depth_dda(frame.depth, frame.faces, frame.width, frame.height, sa, sb, sc, fi);
+            }
+            continue;
+        }
         for (unsigned k = ch->start; k < end; ++k) {
             unsigned fi = grid->tri_indices[k];
             TtyTriangle t = mesh.triangles[fi];
