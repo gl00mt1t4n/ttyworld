@@ -2101,8 +2101,8 @@ void tty_sim_sky(double real_seconds, int time_mode, int weather_mode, TtySkySta
         out->ambient = 0.06;
         out->direct = 0.60;
         out->lamp_scale = 0.0;
-        out->sky_top = (TtyRGB){12, 26, 52};
-        out->sky_horizon = (TtyRGB){62, 92, 128};
+        out->sky_top = (TtyRGB){24, 62, 128};
+        out->sky_horizon = (TtyRGB){132, 178, 224};
         out->stars = 0;
         out->fireflies = 0.0f;
     } else if (time_mode == 1) {
@@ -2110,8 +2110,8 @@ void tty_sim_sky(double real_seconds, int time_mode, int weather_mode, TtySkySta
         out->ambient = 0.05;
         out->direct = 0.56;
         out->lamp_scale = 0.45;
-        out->sky_top = (TtyRGB){34, 22, 48};
-        out->sky_horizon = (TtyRGB){142, 76, 48};
+        out->sky_top = (TtyRGB){38, 28, 72};
+        out->sky_horizon = (TtyRGB){214, 118, 74};
         out->stars = 0;
         out->fireflies = 0.55f;
     } else if (time_mode == 2) {
@@ -2119,8 +2119,8 @@ void tty_sim_sky(double real_seconds, int time_mode, int weather_mode, TtySkySta
         out->ambient = 0.04;
         out->direct = 0.0;
         out->lamp_scale = 1.0;
-        out->sky_top = (TtyRGB){4, 8, 22};
-        out->sky_horizon = (TtyRGB){14, 22, 46};
+        out->sky_top = (TtyRGB){6, 10, 28};
+        out->sky_horizon = (TtyRGB){22, 34, 68};
         out->stars = 1;
         out->fireflies = 0.90f;
     } else {
@@ -2131,13 +2131,13 @@ void tty_sim_sky(double real_seconds, int time_mode, int weather_mode, TtySkySta
         float day_t = clamp01((float)((elev + 0.12) * 1.4));
         float dusk_t = clamp01(1.0f - abs_f((float)elev) * 2.8f);
         float night_t = clamp01((float)((-elev + 0.08) * 2.2));
-        TtyRGB n_top = {4, 8, 22}, n_hor = {14, 22, 46};
-        TtyRGB d_top = {36, 22, 50}, d_hor = {166, 86, 52};
-        TtyRGB m_top = {14, 30, 60}, m_hor = {74, 108, 146};
+        TtyRGB n_top = {6, 10, 28}, n_hor = {22, 34, 68};
+        TtyRGB d_top = {42, 30, 78}, d_hor = {224, 124, 78};
+        TtyRGB m_top = {24, 64, 134}, m_hor = {138, 184, 228};
         TtyRGB top = lerp_rgb(n_top, m_top, day_t);
         TtyRGB hor = lerp_rgb(n_hor, m_hor, day_t);
-        out->sky_top = lerp_rgb(top, d_top, dusk_t * 0.75f);
-        out->sky_horizon = lerp_rgb(hor, d_hor, dusk_t * 0.85f);
+        out->sky_top = lerp_rgb(top, d_top, dusk_t * 0.78f);
+        out->sky_horizon = lerp_rgb(hor, d_hor, dusk_t * 0.88f);
         out->ambient = 0.04 + 0.025 * (double)day_t;
         out->direct = elev > 0.0 ? (0.62 * (double)day_t) : 0.0;
         out->lamp_scale = (double)clamp01(night_t + dusk_t * 0.45f);
@@ -2242,23 +2242,25 @@ void tty_postprocess(TtyFrame frame, TtyRGB *fg_rgb, TtyRGB *bg_rgb,
                     if (bg_rgb) bg_rgb[i] = c_sky;
                     if (fg_rgb) fg_rgb[i] = c_sky;
 
-                    /* Drifting procedural sky clouds (smooth multi-wave scrolling with wind). */
+                    /* Drifting layered sky clouds (soft atmospheric puffs, no harsh symbol cutouts). */
                     int drew_cloud = 0;
-                    if (opts->sky_clouds > 0.05f && ty < 0.72f) {
-                        float u = (float)x * 0.065f + opts->weather_time * (0.18f + opts->wind * 0.35f);
-                        float v = (float)y * 0.24f;
-                        float n1 = (float)sin((double)u) * (float)cos((double)(v + u * 0.3f));
-                        float n2 = (float)sin((double)(u * 2.1f - v * 1.4f + 1.3f));
-                        float cval = (n1 * 0.6f + n2 * 0.4f) * 0.5f + 0.5f;
-                        float thresh = 1.0f - opts->sky_clouds * 0.62f;
+                    if (opts->sky_clouds > 0.05f && ty < 0.76f) {
+                        float u = (float)x * 0.052f + opts->weather_time * (0.14f + opts->wind * 0.28f);
+                        float v = (float)y * 0.22f;
+                        float n1 = (float)sin((double)u) * (float)cos((double)(v + u * 0.25f));
+                        float n2 = (float)sin((double)(u * 1.9f - v * 1.3f + 1.3f));
+                        float n3 = (float)cos((double)(u * 0.45f + v * 0.8f));
+                        float cval = (n1 * 0.50f + n2 * 0.30f + n3 * 0.20f) * 0.5f + 0.5f;
+                        float thresh = 0.96f - opts->sky_clouds * 0.56f;
                         if (cval > thresh) {
-                            float cf = clamp01((cval - thresh) * 2.6f) * (1.0f - ty * 0.9f);
-                            TtyRGB cloud_col = opts->sky_stars ? (TtyRGB){46, 56, 78} : (TtyRGB){215, 222, 234};
-                            if (opts->weather == TTY_WEATHER_STORM) cloud_col = (TtyRGB){52, 58, 70};
-                            TtyRGB blended = lerp_rgb(c_sky, cloud_col, cf * 0.72f);
+                            float cf = clamp01((cval - thresh) * 2.2f) * (1.0f - ty * 0.85f);
+                            TtyRGB cloud_hi = opts->sky_stars ? (TtyRGB){54, 66, 94}
+                                            : (opts->weather == TTY_WEATHER_STORM ? (TtyRGB){64, 70, 86}
+                                               : lerp_rgb((TtyRGB){226, 232, 242}, opts->sky_horizon, 0.28f));
+                            TtyRGB blended = lerp_rgb(c_sky, cloud_hi, cf * 0.68f);
                             if (bg_rgb) bg_rgb[i] = blended;
-                            if (fg_rgb) fg_rgb[i] = lerp_rgb(blended, cloud_col, 0.35f);
-                            if (frame.glyphs && cf > 0.28f) frame.glyphs[i] = cf > 0.55f ? '~' : '-';
+                            if (fg_rgb) fg_rgb[i] = lerp_rgb(blended, cloud_hi, 0.18f);
+                            if (frame.glyphs && cf > 0.42f) frame.glyphs[i] = '.';
                             drew_cloud = 1;
                         }
                     }
@@ -2484,7 +2486,9 @@ void tty_postprocess(TtyFrame frame, TtyRGB *fg_rgb, TtyRGB *bg_rgb,
             const size_t row = (size_t)y * (size_t)width;
             for (int x = 0; x < width; ++x) {
                 const size_t i = row + (size_t)x;
-                const float bv = bayer4[y & 3][x & 3] * d_amp;
+                /* Soften Bayer checkering on empty sky so it reads silky-smooth instead of a grid. */
+                const float sky_d = (frame.depth[i] <= 0.0 && pal != TTY_PAL_PICO8) ? 0.28f : 1.0f;
+                const float bv = bayer4[y & 3][x & 3] * d_amp * sky_d;
                 for (int pass = 0; pass < 2; ++pass) {
                     TtyRGB *buf = (pass == 0) ? fg_rgb : bg_rgb;
                     if (!buf) continue;

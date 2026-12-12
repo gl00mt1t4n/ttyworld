@@ -186,12 +186,12 @@ int main(int argc, char **argv) {
         if (sun_preset == 1) dl = (TtyLights){.sun = {-4.0, 1.05, -2.2}, .ambient = 0.05, .direct = 0.56, .lamp = {0, 0.8, 0}, .lamp_power = 0.8};
         else if (sun_preset == 2) dl = (TtyLights){.sun = {0, 1, 0}, .ambient = 0.04, .direct = 0.0, .lamp = {0, 1.2, -0.8}, .lamp_power = 4.0};
         TtySunPass dsun = tty_shadow(mesh, dl.sun, (TtyShadow){dmap, 128, shadow_ext});
-        TtyRGB sky_t = sun_preset == 2 ? (TtyRGB){4, 8, 22}
-                     : sun_preset == 1 ? (TtyRGB){34, 22, 48}
-                                       : (TtyRGB){12, 26, 52};
-        TtyRGB sky_h = sun_preset == 2 ? (TtyRGB){14, 22, 46}
-                     : sun_preset == 1 ? (TtyRGB){142, 76, 48}
-                                       : (TtyRGB){62, 92, 128};
+        TtyRGB sky_t = sun_preset == 2 ? (TtyRGB){6, 10, 28}
+                     : sun_preset == 1 ? (TtyRGB){38, 28, 72}
+                                       : (TtyRGB){24, 62, 128};
+        TtyRGB sky_h = sun_preset == 2 ? (TtyRGB){22, 34, 68}
+                     : sun_preset == 1 ? (TtyRGB){214, 118, 74}
+                                       : (TtyRGB){132, 178, 224};
         float fext = (float)shadow_ext;
         double s_rad = ext * 0.28;
         if (s_rad < 0.8) s_rad = 0.8;
@@ -221,19 +221,22 @@ int main(int argc, char **argv) {
                 dl.extra_lamps = dlanterns;
                 dl.extra_lamp_count = 4;
             }
+            float alt_d = (float)(dv.target.y > 2.0 ? (dv.target.y - 2.0) : 0.0);
+            float rdist_d = shadow_ext > 80.0 ? (360.0f + alt_d * 9.0f) : 0.0f;
+            if (rdist_d > 1400.0f) rdist_d = 1400.0f;
             TtyShapeOptions dopts = {
                 .dual_color = 1, .crease_boost = 1, .world_anchor = 1,
                 .time_phase = (float)tphase,
                 .sky_gradient = 1, .sky_top = sky_t, .sky_horizon = sky_h,
                 .present_mode = present_mode,
                 .chunks = &dgrid,
-                .render_dist = shadow_ext > 80.0 ? 360.0f : 0.0f,
+                .render_dist = rdist_d,
             };
             tty_render_shaped(df, mesh, dv, dl, dl.direct > 0.0 ? &dsun : NULL,
                               (TtySubBuffer){sd, sf, sc}, dfg, dbg, &dopts);
             float f_ssao = fext * 0.08f > 0.25f ? (fext * 0.08f < 3.0f ? fext * 0.08f : 3.0f) : 0.25f;
-            float f_fs = fext > 80.0f ? 90.0f : fext * 0.65f;
-            float f_fe = fext > 80.0f ? 350.0f : fext * 4.5f;
+            float f_fs = fext > 80.0f ? (110.0f + alt_d * 3.0f) : fext * 0.65f;
+            float f_fe = fext > 80.0f ? (rdist_d * 1.05f) : fext * 4.5f;
             TtyPostOptions dpopts = {
                 .enable_ssao = 1, .enable_fog = 1, .enable_bloom = 1,
                 .ssao_strength = 0.52f, .ssao_radius = f_ssao,

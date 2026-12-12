@@ -214,6 +214,9 @@ EXPORT(render_shaped) void render_shaped(int cols, int rows, double aspect,
     TtyRGB sky_top = has_preset ? active_preset.post.sky_top : sky.sky_top;
     TtyRGB sky_horizon = has_preset ? active_preset.post.sky_horizon : sky.sky_horizon;
 
+    float alt = (float)(y > 2.0 ? (y - 2.0) : 0.0);
+    float rdist = model_extent[active] > 80.0 ? (360.0f + alt * 9.0f) : 0.0f;
+    if (rdist > 1400.0f) rdist = 1400.0f;
     TtySubBuffer sub = {depth, faces, sub_rgb};
     TtyShapeOptions opts = {
         .dual_color = dual_color,
@@ -229,7 +232,7 @@ EXPORT(render_shaped) void render_shaped(int cols, int rows, double aspect,
         .half_block = half_block,
         .present_mode = present_mode,
         .chunks = &chunk_grids[active],
-        .render_dist = model_extent[active] > 80.0 ? 360.0f : 0.0f,
+        .render_dist = rdist,
     };
     if (has_preset && style_strength <= 0.0) {
         for (int k = 0; k < 4; ++k) opts.style_weights[k] = active_preset.style_weights[k];
@@ -242,8 +245,8 @@ EXPORT(render_shaped) void render_shaped(int cols, int rows, double aspect,
 
     if (atmo) {
         float ext = (float)model_extent[active];
-        float fog_s = ext > 80.0f ? 90.0f : ext * 0.65f;
-        float fog_e = ext > 80.0f ? 350.0f : ext * 4.5f;
+        float fog_s = ext > 80.0f ? (110.0f + alt * 3.0f) : ext * 0.65f;
+        float fog_e = ext > 80.0f ? (rdist * 1.05f) : ext * 4.5f;
         TtyPostBuffer pbuf = {bloom_r, bloom_g, bloom_b};
         TtyPostOptions popts;
         if (has_preset) {

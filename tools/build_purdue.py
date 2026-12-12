@@ -313,22 +313,88 @@ def build_bell_tower(mb: MeshBuilder, cx: float, cz: float) -> None:
 
 
 def build_fountain(mb: MeshBuilder, cx: float, cz: float, major: bool = True) -> None:
-    """Sculpted Engineering Fountain / Campus Fountain with animated water."""
-    lime = "stone_rgb_dcd0bc"
-    stone_d = "stone_rgb_9a948c"
-    water = "water_rgb_3a92c8"
-    spray = "water_rgb_78ccf4"
-    r = 7.2 if major else 4.0
-    mb.add_cylinder(lime, cx, 0.0, cz, r + 1.2, r + 1.0, 0.45, segs=16)
-    mb.add_cylinder(water, cx, 0.10, cz, r, r, 0.42, segs=16)
+    """Realistic sculpted Purdue Engineering Fountain & Memorial Mall Loeb Fountain."""
+    brick = "stone_rgb_a85844"
+    lime = "stone_rgb_dfd4c0"
+    conc = "stone_rgb_b2aca2"
+    conc_d = "stone_rgb_8a847c"
+    bronze = "stone_rgb_6c5e4a"
+    water = "water_rgb_2e86be"
+    water_hi = "water_rgb_62bce8"
+    foam = "water_rgb_b8ecff"
+
     if major:
-        # Iconic tiered concrete monolith + rising water plume
-        mb.add_cylinder(stone_d, cx, 0.42, cz, 2.2, 1.5, 2.8, segs=12)
-        mb.add_cylinder(lime, cx, 2.8, cz, 1.5, 0.85, 6.2, segs=12)
-        mb.add_cylinder(spray, cx, 6.2, cz, 0.55, 0.20, 10.5, segs=8)
+        # Purdue Engineering Fountain: stepped brick/limestone amphitheater + 4-pier concrete monolith + arcing jets
+        mb.add_cylinder(brick, cx, 0.0, cz, 12.2, 12.0, 0.14, segs=24)
+        mb.add_cylinder(lime, cx, 0.14, cz, 10.6, 10.4, 0.34, segs=24)
+        mb.add_cylinder(lime, cx, 0.34, cz, 9.0, 8.8, 0.62, segs=24)
+        # Recessed turquoise water pool + sparkling foam rings
+        mb.add_cylinder(water, cx, 0.20, cz, 8.4, 8.4, 0.56, segs=24)
+        mb.add_cylinder(water_hi, cx, 0.56, cz, 4.6, 4.6, 0.59, segs=20)
+        mb.add_cylinder(foam, cx, 0.59, cz, 2.7, 2.7, 0.62, segs=16)
+
+        # Iconic 4-pier brutalist concrete monolith with water cascading down the sides
+        mb.add_cylinder(conc_d, cx, 0.56, cz, 2.5, 2.1, 1.8, segs=16)
+        for k in range(4):
+            ang = k * (math.pi * 0.5) + math.pi * 0.25
+            px = cx + math.cos(ang) * 1.15
+            pz = cz + math.sin(ang) * 1.15
+            mb.add_cylinder(conc, px, 1.4, pz, 0.68, 0.34, 8.2, segs=8)
+            # Cascading water curtain between piers
+            ang2 = ang + math.pi * 0.25
+            wx = cx + math.cos(ang2) * 1.1
+            wz = cz + math.sin(ang2) * 1.1
+            mb.add_cylinder(water_hi, wx, 0.62, wz, 0.42, 0.22, 6.8, segs=6)
+
+        # 8 Parabolic arcing outer water jets + tall frothy central spray plume
+        for k in range(8):
+            ang = (math.tau * k) / 8.0
+            ca, sa = math.cos(ang), math.sin(ang)
+            for s in range(5):
+                t0 = s / 5.0
+                t1 = (s + 1) / 5.0
+                r0_j = 5.6 - t0 * 3.8
+                r1_j = 5.6 - t1 * 3.8
+                y0_j = 0.62 + 4.4 * math.sin(t0 * math.pi)
+                y1_j = 0.62 + 4.4 * math.sin(t1 * math.pi)
+                x0_j, z0_j = cx + ca * r0_j, cz + sa * r0_j
+                x1_j, z1_j = cx + ca * r1_j, cz + sa * r1_j
+                nx, nz = -sa * 0.14, ca * 0.14
+                v0 = mb.add_v(x0_j - nx, y0_j, z0_j - nz)
+                v1 = mb.add_v(x0_j + nx, y0_j, z0_j + nz)
+                v2 = mb.add_v(x1_j + nx, y1_j, z1_j + nz)
+                v3 = mb.add_v(x1_j - nx, y1_j, z1_j - nz)
+                mb.add_quad(foam if s >= 2 else water_hi, v0, v1, v2, v3)
+        mb.add_cylinder(water_hi, cx, 7.6, cz, 0.65, 0.38, 10.6, segs=10)
+        mb.add_cylinder(foam, cx, 10.2, cz, 0.85, 0.22, 12.6, segs=10)
     else:
-        mb.add_cylinder(stone_d, cx, 0.42, cz, 1.1, 0.6, 2.4, segs=10)
-        mb.add_cylinder(spray, cx, 2.4, cz, 0.35, 0.12, 4.4, segs=8)
+        # Loeb / Campus Plaza Fountain: stepped limestone rim + tiered bronze bowls + arcing spray
+        mb.add_cylinder(lime, cx, 0.0, cz, 5.4, 5.2, 0.28, segs=16)
+        mb.add_cylinder(lime, cx, 0.28, cz, 4.7, 4.5, 0.62, segs=16)
+        mb.add_cylinder(water, cx, 0.25, cz, 4.2, 4.2, 0.56, segs=16)
+        mb.add_cylinder(foam, cx, 0.56, cz, 1.9, 1.9, 0.59, segs=12)
+        mb.add_cylinder(bronze, cx, 0.56, cz, 0.85, 0.55, 2.0, segs=10)
+        mb.add_cylinder(lime, cx, 1.85, cz, 1.85, 2.05, 2.25, segs=14)
+        mb.add_cylinder(water_hi, cx, 2.22, cz, 1.75, 1.75, 2.28, segs=14)
+        mb.add_cylinder(bronze, cx, 2.25, cz, 0.45, 0.28, 3.4, segs=10)
+        mb.add_cylinder(water_hi, cx, 3.3, cz, 0.42, 0.24, 5.2, segs=8)
+        mb.add_cylinder(foam, cx, 4.9, cz, 0.58, 0.14, 6.2, segs=8)
+        for k in range(6):
+            ang = (math.tau * k) / 6.0
+            ca, sa = math.cos(ang), math.sin(ang)
+            for s in range(4):
+                t0, t1 = s / 4.0, (s + 1) / 4.0
+                r0_j, r1_j = 3.2 - t0 * 2.0, 3.2 - t1 * 2.0
+                y0_j = 0.58 + 2.4 * math.sin(t0 * math.pi)
+                y1_j = 0.58 + 2.4 * math.sin(t1 * math.pi)
+                x0_j, z0_j = cx + ca * r0_j, cz + sa * r0_j
+                x1_j, z1_j = cx + ca * r1_j, cz + sa * r1_j
+                nx, nz = -sa * 0.10, ca * 0.10
+                v0 = mb.add_v(x0_j - nx, y0_j, z0_j - nz)
+                v1 = mb.add_v(x0_j + nx, y0_j, z0_j + nz)
+                v2 = mb.add_v(x1_j + nx, y1_j, z1_j + nz)
+                v3 = mb.add_v(x1_j - nx, y1_j, z1_j - nz)
+                mb.add_quad(foam if s >= 2 else water_hi, v0, v1, v2, v3)
 
 
 def build_mackey_arena(mb: MeshBuilder, cx: float, cz: float, radius: float) -> None:

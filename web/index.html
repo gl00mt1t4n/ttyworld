@@ -14,8 +14,8 @@
     <aside class="hud" aria-label="ttyworld" hidden>
     <h1>ttyworld</h1>
     <section class="controls" aria-label="Viewer controls">
-      <label>Scene <select id="scene"><option value="purdue_hd">Purdue Campus + Chauncey (355K)</option><option value="taj_mahal_hd">Taj Mahal HD</option><option value="sponza">Sponza Palace (262K)</option><option value="observatory_hd">Observatory HD</option><option value="local" disabled>Local OBJ</option></select></label>
-      <label>Mode <select id="mode"><option value="hybrid2x" selected>Hybrid 2x ASCII</option><option value="pure_ascii">Pure ASCII</option><option value="pixels2x">2x Pixels</option><option value="contours">Contours</option></select></label>
+      <label>Scene <select id="scene"><option value="purdue_hd" selected>Purdue Campus + Chauncey (355K)</option><option value="taj_mahal_hd">Taj Mahal HD</option><option value="sponza">Sponza Palace (262K)</option><option value="observatory_hd">Observatory HD</option><option value="local" disabled>Local OBJ</option></select></label>
+      <label>Mode <select id="mode"><option value="pixels2x" selected>2x Pixels</option><option value="hybrid2x">Hybrid 2x ASCII</option><option value="pure_ascii">Pure ASCII</option><option value="contours">Contours</option></select></label>
       <label>Codec <select id="codec"><option value="0" selected>Analytical</option><option value="1">Neural int8</option></select></label>
       <label>Density <select id="density"><option value="10" selected>Fine (10px)</option><option value="12">Medium (12px)</option><option value="14">Coarse (14px)</option></select></label>
       <label>Time <select id="preset"><option value="3" selected>Live 120x</option><option value="0">Day</option><option value="1">Sunset</option><option value="2">Night</option></select></label>
@@ -35,6 +35,6 @@
     <p id="status" role="status">Starting C renderer…</p>
     </aside>
   </main>
-  <script type="module" src="viewer.js?v=19"></script>
+  <script type="module" src="viewer.js?v=20"></script>
 </body>
 </html>

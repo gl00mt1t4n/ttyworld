@@ -224,7 +224,7 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
     int use_neural = 0;
     int taa_on = 1;
     int atmo_on = 1;
-    int present_mode = TTY_PRESENT_HYBRID_2X; /* Exact parity with browser default */
+    int present_mode = TTY_PRESENT_PIXELS_2X; /* Exact parity with browser default */
     int shadow_dirty = 1;
     int sent_w = 0, sent_h = 0;
     TtySunPass cached_sun;
@@ -547,6 +547,9 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
         TtyRGB sky_top = sky.sky_top;
         TtyRGB sky_hor = sky.sky_horizon;
 
+        float alt_m = (float)(view.target.y > 2.0 ? (view.target.y - 2.0) : 0.0);
+        float rdist = model_extent > 80.0 ? (360.0f + alt_m * 9.0f) : 0.0f;
+        if (rdist > 1400.0f) rdist = 1400.0f;
         TtyFrame frame = {cols, rows, cell_aspect, glyphs, depth, NULL};
         TtySubBuffer sbuf = {sub_d, sub_f, sub_c};
         TtyShapeOptions sopts = {
@@ -557,7 +560,7 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
             .sky_gradient = atmo_on, .sky_top = sky_top, .sky_horizon = sky_hor,
             .present_mode = present_mode,
             .chunks = &chunk_grid,
-            .render_dist = model_extent > 80.0 ? 360.0f : 0.0f,
+            .render_dist = rdist,
         };
         if (style_mode > 0) tty_style_weights_from_slider((float)(style_mode - 1), sopts.style_weights);
 
@@ -567,8 +570,8 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
         if (atmo_on) {
             float ext = (float)model_extent;
             float s_rad_ao = ext * 0.08f > 0.25f ? (ext * 0.08f < 3.0f ? ext * 0.08f : 3.0f) : 0.25f;
-            float fg_s = ext > 80.0f ? 90.0f : ext * 0.65f;
-            float fg_e = ext > 80.0f ? 350.0f : ext * 4.5f;
+            float fg_s = ext > 80.0f ? (110.0f + alt_m * 3.0f) : ext * 0.65f;
+            float fg_e = ext > 80.0f ? (rdist * 1.05f) : ext * 4.5f;
             TtyPostBuffer pbuf = {br, bgc, bb};
             TtyPostOptions popts = {
                 .enable_ssao = 1, .enable_fog = 1, .enable_bloom = 1,

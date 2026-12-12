@@ -62,7 +62,7 @@ syncSurface();
 
 async function openRenderer() {
   const start = probe && now();
-  const response = await fetch(new URL('ttyworld.wasm?v=14', import.meta.url));
+  const response = await fetch(new URL('ttyworld.wasm?v=15', import.meta.url));
   if (!response.ok) throw new Error(`Renderer HTTP ${response.status}`);
   const bytes = await response.arrayBuffer();
   const fetched = probe && now();
@@ -80,7 +80,7 @@ function loadMesh(wasm, bytes, builtIn) {
   if (line) throw new Error(`Invalid or unsupported OBJ at line ${line}`);
 }
 
-let wasm, selected = 'taj_mahal_hd', request = 0, pending = 0;
+let wasm, selected = 'purdue_hd', request = 0, pending = 0;
 let camera, currentTime, pointer;
 let metricScene, ground;
 let floorY = 0, velX = 0, velY = 0, velZ = 0, onGround = true, jumpsUsed = 0, flying = false;
@@ -648,7 +648,7 @@ try {
     });
     el.addEventListener('lostpointercapture', () => { pointer = undefined; });
   }
-  const initial = new URLSearchParams(location.search).get('scene') || 'taj_mahal_hd';
+  const initial = new URLSearchParams(location.search).get('scene') || 'purdue_hd';
   await choose(probe?.scene ?? initial);
   if (!probe) (isCanvasMode(renderMode) ? canvas : view).focus({preventScroll: true});
   if (probe) probe.draw = pose => {
