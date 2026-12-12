@@ -159,6 +159,15 @@ EXPORT(render_shaped) void render_shaped(int cols, int rows, double aspect,
         sun_ptr = &cached_sun;
     }
 
+    TtyRGB sky_top = has_preset ? active_preset.post.sky_top
+                   : (preset == 2 ? (TtyRGB){4, 8, 22}
+                    : preset == 1 ? (TtyRGB){34, 22, 48}
+                                  : (TtyRGB){12, 26, 52});
+    TtyRGB sky_horizon = has_preset ? active_preset.post.sky_horizon
+                       : (preset == 2 ? (TtyRGB){14, 22, 46}
+                        : preset == 1 ? (TtyRGB){142, 76, 48}
+                                      : (TtyRGB){62, 92, 128});
+
     TtySubBuffer sub = {depth, faces, sub_rgb};
     TtyShapeOptions opts = {
         .dual_color = dual_color,
@@ -168,6 +177,9 @@ EXPORT(render_shaped) void render_shaped(int cols, int rows, double aspect,
         .time_phase = (float)time_phase,
         .use_neural = use_neural,
         .style_strength = (float)style_strength,
+        .sky_gradient = atmo,
+        .sky_top = sky_top,
+        .sky_horizon = sky_horizon,
     };
     if (has_preset && style_strength <= 0.0) {
         for (int k = 0; k < 4; ++k) opts.style_weights[k] = active_preset.style_weights[k];

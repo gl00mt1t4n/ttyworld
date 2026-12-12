@@ -78,6 +78,9 @@ typedef struct {
     int use_neural;   /* 1: quantized int8 perceptual glyph codec (PR-11). */
     float style_weights[4]; /* PR-12: Blueprint, Painterly, Cyberpunk, Roguelike weights. */
     float style_strength;   /* PR-12: Style bias strength [0, 1] (0 = neutral). */
+    int sky_gradient; /* 1: blend empty sub-samples against vertical sky gradient. */
+    TtyRGB sky_top;   /* Sky color at top of frame (used when sky_gradient == 1). */
+    TtyRGB sky_horizon; /* Sky color at bottom/horizon (used when sky_gradient == 1). */
 } TtyShapeOptions;
 
 /* Deterministic triplanar world-space hash with distance-based power-of-2 LOD. */

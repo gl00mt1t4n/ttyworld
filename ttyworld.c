@@ -233,6 +233,15 @@ static inline TtyRGB to_rgb(float r, float g, float b) {
     };
 }
 
+static inline TtyRGB lerp_rgb(TtyRGB a, TtyRGB b, float t) {
+    float inv = 1.0f - t;
+    return (TtyRGB){
+        (unsigned char)(a.r * inv + b.r * t + 0.5f),
+        (unsigned char)(a.g * inv + b.g * t + 0.5f),
+        (unsigned char)(a.b * inv + b.b * t + 0.5f),
+    };
+}
+
 static inline signed char q_feat(float v) {
     float s = v * 127.0f;
     if (s < -127.0f) return -127;
@@ -277,10 +286,6 @@ void tty_solve_shapes(TtyFrame frame, TtySubBuffer sub,
     const TtyRGB bg_col = opts ? opts->bg_color : (TtyRGB){0, 0, 0};
     const int dual = (opts ? opts->dual_color : (bg_rgb != NULL)) && (bg_rgb != NULL);
     const int crease = opts ? opts->crease_boost : 1;
-    const float bg_r = bg_col.r * (1.0f / 255.0f);
-    const float bg_g = bg_col.g * (1.0f / 255.0f);
-    const float bg_b = bg_col.b * (1.0f / 255.0f);
-    const float bg_lum = 0.299f * bg_r + 0.587f * bg_g + 0.114f * bg_b;
 
     /* Precompute 95-entry blended style bias once per frame (O(1) overhead). */
     float style_bias[TTY_FONT_GLYPH_COUNT];
@@ -295,8 +300,18 @@ void tty_solve_shapes(TtyFrame frame, TtySubBuffer sub,
         }
     }
 
+    const int use_sky = opts && opts->sky_gradient;
+    const float inv_h = height > 1 ? 1.0f / (float)(height - 1) : 0.0f;
+
     for (int cy = 0; cy < height; ++cy) {
         const int base_sy = cy * TTY_SUB_Y;
+        const float ty = (float)cy * inv_h;
+        const float sky_t = ty * ty * (3.0f - 2.0f * ty);
+        const TtyRGB row_bg = use_sky ? lerp_rgb(opts->sky_top, opts->sky_horizon, sky_t) : bg_col;
+        const float r_bg_r = row_bg.r * (1.0f / 255.0f);
+        const float r_bg_g = row_bg.g * (1.0f / 255.0f);
+        const float r_bg_b = row_bg.b * (1.0f / 255.0f);
+        const float r_bg_lum = 0.299f * r_bg_r + 0.587f * r_bg_g + 0.114f * r_bg_b;
         for (int cx = 0; cx < width; ++cx) {
             const int base_sx = cx * TTY_SUB_X;
             const size_t idx = (size_t)cy * (size_t)width + (size_t)cx;
@@ -333,9 +348,9 @@ void tty_solve_shapes(TtyFrame frame, TtySubBuffer sub,
                         g = c.g * (1.0f / 255.0f);
                         b = c.b * (1.0f / 255.0f);
                     } else {
-                        r = bg_r;
-                        g = bg_g;
-                        b = bg_b;
+                        r = r_bg_r;
+                        g = r_bg_g;
+                        b = r_bg_b;
                     }
                     sr[k] = r;
                     sg[k] = g;
@@ -361,8 +376,8 @@ void tty_solve_shapes(TtyFrame frame, TtySubBuffer sub,
 
             if (occ == 0) {
                 if (frame.glyphs) frame.glyphs[idx] = ' ';
-                if (fg_rgb) fg_rgb[idx] = bg_col;
-                if (bg_rgb) bg_rgb[idx] = bg_col;
+                if (fg_rgb) fg_rgb[idx] = row_bg;
+                if (bg_rgb) bg_rgb[idx] = row_bg;
                 continue;
             }
 
@@ -476,17 +491,17 @@ void tty_solve_shapes(TtyFrame frame, TtySubBuffer sub,
                         fr = clamp01(br + dr); fg = clamp01(bg + dg); fb = clamp01(bb + db);
                         br = clamp01(br); bg = clamp01(bg); bb = clamp01(bb);
                     } else if (sh->sum_w2 > 1e-5f) {
-                        br = bg_r; bg = bg_g; bb = bg_b;
+                        br = r_bg_r; bg = r_bg_g; bb = r_bg_b;
                         float inv_w2 = 1.0f / sh->sum_w2;
                         fr = clamp01(br + (s_wr - br * sh->sum_w) * inv_w2);
                         fg = clamp01(bg + (s_wg - bg * sh->sum_w) * inv_w2);
                         fb = clamp01(bb + (s_wb - bb * sh->sum_w) * inv_w2);
                     } else {
-                        br = bg_r; bg = bg_g; bb = bg_b;
+                        br = r_bg_r; bg = r_bg_g; bb = r_bg_b;
                         fr = sum_r * 0.125f; fg = sum_g * 0.125f; fb = sum_b * 0.125f;
                     }
                     if (fg_rgb) fg_rgb[idx] = to_rgb(fr, fg, fb);
-                    if (bg_rgb) bg_rgb[idx] = dual ? to_rgb(br, bg, bb) : bg_col;
+                    if (bg_rgb) bg_rgb[idx] = dual ? to_rgb(br, bg, bb) : row_bg;
                 }
                 continue;
             }
@@ -512,7 +527,7 @@ void tty_solve_shapes(TtyFrame frame, TtySubBuffer sub,
                     fg_l = clamp01(bg_l + dl);
                     bg_l = clamp01(bg_l);
                 } else if (fg_rgb && sh->sum_w2 > 1e-5f) {
-                    bg_l = bg_lum;
+                    bg_l = r_bg_lum;
                     fg_l = clamp01(bg_l + (s_wl - bg_l * sh->sum_w) / sh->sum_w2);
                 } else {
                     bg_l = 0.0f;
@@ -523,6 +538,7 @@ void tty_solve_shapes(TtyFrame frame, TtySubBuffer sub,
                 float err = sum_l2 + 8.0f * bg_l * bg_l + span * span * sh->sum_w2
                           + 2.0f * (bg_l * span * sh->sum_w - bg_l * sum_l - span * s_wl);
                 if (err < 0.0f) err = 0.0f;
+                err *= tty_font_edge_penalty[gi];
                 if (crease && edge_strength > 0.0f && sh->aniso > 0.45f) {
                     float align = abs_f(etx * sh->tx + ety * sh->ty);
                     err *= (1.0f - 0.18f * edge_strength * sh->aniso * align * align);
@@ -546,8 +562,8 @@ void tty_solve_shapes(TtyFrame frame, TtySubBuffer sub,
 
             /* Stage 2: exact perceptual RGB joint (glyph, fg, bg) refinement on top K. */
             int best_g = top_idx[0];
-            float best_fr = bg_r, best_fg = bg_g, best_fb = bg_b;
-            float best_br = bg_r, best_bg = bg_g, best_bb = bg_b;
+            float best_fr = r_bg_r, best_fg = r_bg_g, best_fb = r_bg_b;
+            float best_br = r_bg_r, best_bg = r_bg_g, best_bb = r_bg_b;
 
             if (fg_rgb || bg_rgb) {
                 float best_err = 1e30f;
@@ -577,15 +593,15 @@ void tty_solve_shapes(TtyFrame frame, TtySubBuffer sub,
                         bg = clamp01(bg);
                         bb = clamp01(bb);
                     } else if (sh->sum_w2 > 1e-5f) {
-                        br = bg_r;
-                        bg = bg_g;
-                        bb = bg_b;
+                        br = r_bg_r;
+                        bg = r_bg_g;
+                        bb = r_bg_b;
                         float inv_w2 = 1.0f / sh->sum_w2;
                         fr = clamp01(br + (s_wr - br * sh->sum_w) * inv_w2);
                         fg = clamp01(bg + (s_wg - bg * sh->sum_w) * inv_w2);
                         fb = clamp01(bb + (s_wb - bb * sh->sum_w) * inv_w2);
                     } else {
-                        br = bg_r; bg = bg_g; bb = bg_b;
+                        br = r_bg_r; bg = r_bg_g; bb = r_bg_b;
                         fr = sum_r * 0.125f; fg = sum_g * 0.125f; fb = sum_b * 0.125f;
                     }
 
@@ -597,6 +613,7 @@ void tty_solve_shapes(TtyFrame frame, TtySubBuffer sub,
                         float eb = (bb + w[k] * db) - sb[k];
                         err += 0.299f * er * er + 0.587f * eg * eg + 0.114f * eb * eb;
                     }
+                    err *= tty_font_edge_penalty[gi];
                     if (crease && edge_strength > 0.0f && sh->aniso > 0.45f) {
                         float align = abs_f(etx * sh->tx + ety * sh->ty);
                         err *= (1.0f - 0.18f * edge_strength * sh->aniso * align * align);
@@ -612,7 +629,7 @@ void tty_solve_shapes(TtyFrame frame, TtySubBuffer sub,
 
             if (frame.glyphs) frame.glyphs[idx] = (char)(TTY_FONT_FIRST_CHAR + best_g);
             if (fg_rgb) fg_rgb[idx] = to_rgb(best_fr, best_fg, best_fb);
-            if (bg_rgb) bg_rgb[idx] = dual ? to_rgb(best_br, best_bg, best_bb) : bg_col;
+            if (bg_rgb) bg_rgb[idx] = dual ? to_rgb(best_br, best_bg, best_bb) : row_bg;
         }
     }
 }
@@ -709,17 +726,21 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
                 const double d = frame.depth[idx];
                 if (d <= 0.0) continue;
 
-                /* Find face of closest sub-sample in the 2x4 cell. */
+                /* Find face of closest sub-sample and occupancy in the 2x4 cell. */
                 unsigned face = 0;
                 double best_d = 0.0;
+                int cell_occ = 0;
                 const int base_sx = cx * TTY_SUB_X;
                 for (int sy = 0; sy < TTY_SUB_Y; ++sy) {
                     size_t r = (size_t)(base_sy + sy) * (size_t)sw + (size_t)base_sx;
                     for (int sx = 0; sx < TTY_SUB_X; ++sx) {
                         double sd = sbuf.depth[r + (size_t)sx];
-                        if (sd > best_d) {
-                            best_d = sd;
-                            face = sbuf.faces[r + (size_t)sx];
+                        if (sd > 0.0) {
+                            ++cell_occ;
+                            if (sd > best_d) {
+                                best_d = sd;
+                                face = sbuf.faces[r + (size_t)sx];
+                            }
                         }
                     }
                 }
@@ -768,7 +789,9 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
                         if (gi < 0) gi = 0;
                         if (gi >= len) gi = len - 1;
                     }
-                    frame.glyphs[idx] = alpha[gi];
+                    if (cell_occ == 8) {
+                        frame.glyphs[idx] = alpha[gi];
+                    }
                     if (fg_rgb) {
                         TtyRGB tint = mat_tints[mat];
                         TtyRGB c = fg_rgb[idx];
@@ -827,15 +850,6 @@ unsigned tty_world_hash(TtyVertex p, TtyVertex n, double dist) {
     unsigned h = (unsigned)iu * 374761393u + (unsigned)iv * 668265263u + axis * 2246822519u;
     h = (h ^ (h >> 13)) * 1274126177u;
     return h ^ (h >> 16);
-}
-
-static inline TtyRGB lerp_rgb(TtyRGB a, TtyRGB b, float t) {
-    float inv = 1.0f - t;
-    return (TtyRGB){
-        (unsigned char)(a.r * inv + b.r * t + 0.5f),
-        (unsigned char)(a.g * inv + b.g * t + 0.5f),
-        (unsigned char)(a.b * inv + b.b * t + 0.5f),
-    };
 }
 
 static inline TtyRGB scale_rgb(TtyRGB c, float s) {
