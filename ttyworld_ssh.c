@@ -961,25 +961,10 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    /* Preload all shared read-only 3D worlds ONCE in RAM */
+    /* Preload Purdue Campus + Chauncey ONCE in RAM (shared read-only across all SSH players) */
     if (load_shared_scene(&g_scenes[g_scene_count], "purdue", "Purdue Campus",
                           "web/scenes/purdue_hd.obj",
                           (TtyView){.yaw = 0.0, .pitch = 0.16, .distance = 0.0, .target = {0.0, 1.75, -42.0}})) {
-        ++g_scene_count;
-    }
-    if (load_shared_scene(&g_scenes[g_scene_count], "sponza", "Sponza Palace",
-                          "web/scenes/sponza.obj",
-                          (TtyView){.yaw = -1.57, .pitch = 0.06, .distance = 0.0, .target = {-8.5, 2.95, 0.0}})) {
-        ++g_scene_count;
-    }
-    if (load_shared_scene(&g_scenes[g_scene_count], "taj", "Taj Mahal HD",
-                          "web/scenes/taj_mahal_hd.obj",
-                          (TtyView){.yaw = 0.0, .pitch = 0.10, .distance = 0.0, .target = {0.0, 2.15, -20.0}})) {
-        ++g_scene_count;
-    }
-    if (load_shared_scene(&g_scenes[g_scene_count], "obs", "Observatory HD",
-                          "web/scenes/observatory_hd.obj",
-                          (TtyView){.yaw = 0.0, .pitch = 0.04, .distance = 0.0, .target = {0.0, 1.65, -8.0}})) {
         ++g_scene_count;
     }
     if (g_scene_count == 0) {
@@ -1007,8 +992,7 @@ int main(int argc, char **argv) {
 
     fprintf(stderr, "[ttyworld-ssh] Listening on %s:%d (%d worlds loaded, up to %d concurrent players)\n",
             bind_addr, port, g_scene_count, MAX_PLAYERS);
-    fprintf(stderr, "[ttyworld-ssh] Connect: ssh -p %d localhost  (or sponza@localhost / taj@localhost / obs@localhost)\n",
-            port);
+    fprintf(stderr, "[ttyworld-ssh] Connect: ssh -p %d localhost\n", port);
 
     while (!g_stop) {
         ssh_session session = ssh_new();
