@@ -39,10 +39,9 @@ let renderMode = probe ? 'contours' : (new URLSearchParams(location.search).get(
 modeSelect.value = renderMode;
 function isCanvasMode(m) { return m !== 'contours'; }
 function presentCodeFor(m) {
-  if (m === 'hybrid2x') return 1;
   if (m === 'pixels2x') return 2;
   if (m === 'pure_ascii') return 3;
-  return 0;
+  return 1;
 }
 function syncSurface() {
   const useCanvas = isCanvasMode(renderMode);

@@ -386,7 +386,7 @@ void tty_solve_shapes(TtyFrame frame, TtySubBuffer sub,
             if (occ == 0) {
                 if (frame.glyphs) frame.glyphs[idx] = ' ';
                 if (opts && opts->present_mode == TTY_PRESENT_PURE_ASCII) {
-                    TtyRGB dark_sky = to_rgb(r_bg_r * 0.45f, r_bg_g * 0.45f, r_bg_b * 0.45f);
+                    TtyRGB dark_sky = to_rgb(r_bg_r * 0.22f, r_bg_g * 0.24f, r_bg_b * 0.30f);
                     if (fg_rgb) fg_rgb[idx] = dark_sky;
                     if (bg_rgb) bg_rgb[idx] = dark_sky;
                 } else {
@@ -420,7 +420,7 @@ void tty_solve_shapes(TtyFrame frame, TtySubBuffer sub,
                     const float mg = occ_g * inv_occ;
                     const float mb = occ_b * inv_occ;
                     const float ml = 0.299f * mr + 0.587f * mg + 0.114f * mb;
-                    static const char pure_ramp[] = " .',:-~=+*#%@";
+                    static const char pure_ramp[] = " .',:-~;=+*oO#%@";
                     char g_out;
                     if (occ < 8) {
                         g_out = tty_edge_lut[occ_mask];
@@ -428,9 +428,19 @@ void tty_solve_shapes(TtyFrame frame, TtySubBuffer sub,
                         int ri = 1 + (int)(clamp01(ml) * (float)(sizeof(pure_ramp) - 3) + 0.5f);
                         g_out = pure_ramp[ri];
                     }
+                    /* Warm sunlit highlights + cool deep shadows + saturation lift. */
+                    float warm = clamp01((ml - 0.45f) * 2.0f);
+                    float cool = clamp01((0.55f - ml) * 2.0f);
+                    float vr = mr * (1.28f + 0.30f * warm - 0.20f * cool);
+                    float vg = mg * (1.24f + 0.14f * warm + 0.04f * cool);
+                    float vb = mb * (1.22f - 0.14f * warm + 0.36f * cool);
+                    float vl = 0.299f * vr + 0.587f * vg + 0.114f * vb;
+                    vr = vl + (vr - vl) * 1.55f;
+                    vg = vl + (vg - vl) * 1.55f;
+                    vb = vl + (vb - vl) * 1.55f;
                     if (frame.glyphs) frame.glyphs[idx] = g_out;
-                    if (fg_rgb) fg_rgb[idx] = to_rgb(mr * 1.38f, mg * 1.38f, mb * 1.38f);
-                    if (bg_rgb) bg_rgb[idx] = to_rgb(r_bg_r * 0.45f, r_bg_g * 0.45f, r_bg_b * 0.45f);
+                    if (fg_rgb) fg_rgb[idx] = to_rgb(vr, vg, vb);
+                    if (bg_rgb) bg_rgb[idx] = to_rgb(r_bg_r * 0.22f, r_bg_g * 0.24f, r_bg_b * 0.30f);
                     continue;
                 }
 
@@ -900,11 +910,11 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
     tty_solve_shapes(frame, sbuf, fg_rgb, bg_rgb, opts);
 
     /* PR-9: Material-conditioned glyph grammars & world-space anchored ASCII.
-       Skip overwriting glyphs in Pure 2x Pixels or Pure ASCII modes; in Hybrid 2x,
-       keep calm tonal interiors and apply gentle material tinting + water/foliage texture. */
+       Skip overwriting glyphs in Pure 2x Pixels; in Hybrid 2x & Pure ASCII,
+       keep calm tonal stone while applying vibrant material tints & water/foliage/glass. */
     const int pmode_r = opts ? opts->present_mode : TTY_PRESENT_SHAPED;
     if (sbuf.faces && opts && opts->world_anchor && frame.glyphs && frame.depth &&
-        pmode_r != TTY_PRESENT_PIXELS_2X && pmode_r != TTY_PRESENT_PURE_ASCII) {
+        pmode_r != TTY_PRESENT_PIXELS_2X) {
         Camera cam = camera_for(view);
         TtyVertex t0 = cam.target;
         TtyVertex eye = {
@@ -998,8 +1008,8 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
                     if (cell_occ == 8 && !use_style_over_stone &&
                         frame.glyphs[idx] != TTY_GLYPH_HALF_TOP &&
                         frame.glyphs[idx] != TTY_GLYPH_HALF_BOT) {
-                        if (mat == TTY_MAT_STONE && pmode_r == TTY_PRESENT_HYBRID_2X) {
-                            /* Keep Hybrid 2x's calm delicate tonal stone gradient. */
+                        if (mat == TTY_MAT_STONE && (pmode_r == TTY_PRESENT_HYBRID_2X || pmode_r == TTY_PRESENT_PURE_ASCII)) {
+                            /* Keep calm tonal stone gradient in Hybrid 2x and Pure ASCII. */
                         } else if (mat == TTY_MAT_STONE) {
                             /* Surface-orientation-aware rich architectural masonry:
                                vertical walls -> vertical strokes, flat ledges -> horizontal,
@@ -1040,13 +1050,31 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
                     if (fg_rgb) {
                         TtyRGB tint = mat_tints[mat];
                         TtyRGB c = fg_rgb[idx];
-                        fg_rgb[idx] = (TtyRGB){
-                            (unsigned char)((c.r * 3u + (c.r * tint.r) / 255u) >> 2),
-                            (unsigned char)((c.g * 3u + (c.g * tint.g) / 255u) >> 2),
-                            (unsigned char)((c.b * 3u + (c.b * tint.b) / 255u) >> 2),
-                        };
+                        if (pmode_r == TTY_PRESENT_PURE_ASCII) {
+                            /* Stronger vibrant material color tint in Pure ASCII mode. */
+                            static const TtyRGB vivid[6] = {
+                                {255, 255, 255},
+                                {255, 238, 210}, /* warm ivory marble */
+                                {70, 220, 255},  /* vivid cyan water */
+                                {95, 240, 120},  /* lush emerald foliage */
+                                {150, 240, 255}, /* glowing icy glass */
+                                {190, 215, 255},
+                            };
+                            TtyRGB vt = vivid[mat];
+                            fg_rgb[idx] = (TtyRGB){
+                                (unsigned char)((c.r + (c.r * vt.r) / 255u) >> 1),
+                                (unsigned char)((c.g + (c.g * vt.g) / 255u) >> 1),
+                                (unsigned char)((c.b + (c.b * vt.b) / 255u) >> 1),
+                            };
+                        } else {
+                            fg_rgb[idx] = (TtyRGB){
+                                (unsigned char)((c.r * 3u + (c.r * tint.r) / 255u) >> 2),
+                                (unsigned char)((c.g * 3u + (c.g * tint.g) / 255u) >> 2),
+                                (unsigned char)((c.b * 3u + (c.b * tint.b) / 255u) >> 2),
+                            };
+                        }
                     }
-                    if (bg_rgb && opts->dual_color) {
+                    if (bg_rgb && opts->dual_color && pmode_r != TTY_PRESENT_PURE_ASCII) {
                         TtyRGB tint = mat_tints[mat];
                         TtyRGB c = bg_rgb[idx];
                         bg_rgb[idx] = (TtyRGB){
@@ -1062,7 +1090,7 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
 
     /* Normal-angle architectural creases: crisp internal corners (pillars, ledges, arches). */
     if (sbuf.faces && opts && opts->crease_boost && frame.glyphs && frame.depth &&
-        pmode_r != TTY_PRESENT_PIXELS_2X && pmode_r != TTY_PRESENT_PURE_ASCII &&
+        pmode_r != TTY_PRESENT_PIXELS_2X &&
         frame.width >= 2 && frame.height >= 2) {
         Camera cam = camera_for(view);
         TtyVertex t0 = cam.target;
@@ -1109,13 +1137,23 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
                     if (dot(n0, nd) < 0.62) h_crease = 1;
                 }
                 if (v_crease || h_crease) {
-                    if (fg_rgb) {
-                        TtyRGB c = fg_rgb[idx];
-                        fg_rgb[idx] = (TtyRGB){(unsigned char)(c.r * 0.78f), (unsigned char)(c.g * 0.78f), (unsigned char)(c.b * 0.78f)};
-                    }
-                    if (bg_rgb) {
-                        TtyRGB c = bg_rgb[idx];
-                        bg_rgb[idx] = (TtyRGB){(unsigned char)(c.r * 0.78f), (unsigned char)(c.g * 0.78f), (unsigned char)(c.b * 0.78f)};
+                    if (pmode_r == TTY_PRESENT_PURE_ASCII) {
+                        /* Bright glowing architectural ink lines on 90-degree corners. */
+                        if (fg_rgb) {
+                            TtyRGB c = fg_rgb[idx];
+                            fg_rgb[idx] = to_rgb(c.r * (1.28f / 255.0f),
+                                                 c.g * (1.28f / 255.0f),
+                                                 c.b * (1.28f / 255.0f));
+                        }
+                    } else {
+                        if (fg_rgb) {
+                            TtyRGB c = fg_rgb[idx];
+                            fg_rgb[idx] = (TtyRGB){(unsigned char)(c.r * 0.78f), (unsigned char)(c.g * 0.78f), (unsigned char)(c.b * 0.78f)};
+                        }
+                        if (bg_rgb) {
+                            TtyRGB c = bg_rgb[idx];
+                            bg_rgb[idx] = (TtyRGB){(unsigned char)(c.r * 0.78f), (unsigned char)(c.g * 0.78f), (unsigned char)(c.b * 0.78f)};
+                        }
                     }
                     char cg = frame.glyphs[idx];
                     if (cg != TTY_GLYPH_HALF_TOP && cg != TTY_GLYPH_HALF_BOT) {
