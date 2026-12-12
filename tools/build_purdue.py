@@ -230,41 +230,62 @@ def choose_building_style(tags: dict[str, str], name: str, cx: float, h: float) 
     mat_tag = tags.get("building:material", "").lower()
     seed = stable_hash(name or f"{cx:.1f}_{h:.1f}")
 
-    # Modern glass / high-rise Purdue & Chauncey buildings
+    # 1. Parking garages: pale architectural concrete
+    if "garage" in nl or "parking" in nl or btype == "parking":
+        return {"wall": "stone_rgb_b6b2aa", "trim": "stone_rgb_cac6be", "roof": "stone_rgb_8a8c90",
+                "glass": "glass_rgb_384654", "pitched": "0", "modern": "0"}
+
+    # 2. Iconic Indiana Buff Limestone buildings (Stewart, Elliott, Beering, Krannert, Rawls, Coulter)
+    if any(k in nl for k in ("stewart", "elliott", "beering", "krannert", "rawls",
+                             "stanley coulter", "peirce", "recitation", "hall of music", "cordova", "co-rec")):
+        wall = ["stone_rgb_d4c9b2", "stone_rgb_cbbda4", "stone_rgb_d8ceb8"][seed % 3]
+        return {"wall": wall, "trim": "stone_rgb_e4dcc8", "roof": "stone_rgb_5c626a",
+                "glass": "glass_rgb_486e90", "pitched": "0", "modern": "0"}
+
+    # 3. Chauncey / State St modern dark-charcoal + glass high-rises (Rise, Hub, Aspire, Fuse, Verve)
+    if any(k in nl for k in ("rise on chauncey", "hub", "aspire", "fuse", "verve", "state street towers")):
+        wall = ["stone_rgb_4a505a", "stone_rgb_c4beb4", "stone_rgb_5a5652"][seed % 3]
+        return {"wall": wall, "trim": "stone_rgb_d8d4cc", "roof": "stone_rgb_444850",
+                "glass": "glass_rgb_4c7aa4", "pitched": "0", "modern": "1"}
+
+    # 4. Modern Purdue limestone + glass academic halls (WALC, Lawson, Armstrong, Dudley, Honors, Birck)
     is_modern = (
-        "glass" in mat_tag or h >= 22.0 or
+        "glass" in mat_tag or h >= 24.0 or
         any(k in nl for k in ("wilmeth", "walc", "lawson", "armstrong", "honors",
-                              "convergence", "rise on chauncey", "hub", "aspire", "fuse",
-                              "discovery", "bindley", "birck", "chaney", "dudley", "lambertus"))
+                              "convergence", "discovery", "bindley", "birck",
+                              "chaney", "dudley", "lambertus", "wang hall", "schleman"))
     )
     if is_modern:
-        wall = ["stone_rgb_c8bfb0", "stone_rgb_b6b4b0", "stone_rgb_9e503c"][seed % 3]
-        trim = "stone_rgb_d8d4cc"
-        roof = "stone_rgb_6c7078"
-        glass = ["glass_rgb_487aa6", "glass_rgb_568cb8", "glass_rgb_3d6e96"][seed % 3]
-        return {"wall": wall, "trim": trim, "roof": roof, "glass": glass, "pitched": "0", "modern": "1"}
+        wall = ["stone_rgb_ccc1ae", "stone_rgb_c0b7a6", "stone_rgb_a25c46"][seed % 3]
+        return {"wall": wall, "trim": "stone_rgb_ded8cc", "roof": "stone_rgb_5a6068",
+                "glass": "glass_rgb_5284ae", "pitched": "0", "modern": "1"}
 
-    # Chauncey commercial storefronts (east side of campus)
+    # 5. Purdue Memorial Union & Hovde Hall: authentic deep Purdue brick + bright Indiana limestone + slate/copper roof
+    if any(k in nl for k in ("union", "hovde", "university hall", "heavilon", "windsor")):
+        return {"wall": "stone_rgb_8c4838", "trim": "stone_rgb_e2d7c2", "roof": "stone_rgb_4a6e64",
+                "glass": "glass_rgb_446a8e", "pitched": "1", "modern": "0"}
+
+    # 6. Chauncey commercial storefronts (east side of campus)
     is_chauncey_shop = (cx > 260.0 and btype in ("commercial", "retail", "yes") and h < 18.0)
     if is_chauncey_shop:
-        wall = ["stone_rgb_b66646", "stone_rgb_c8a87c", "stone_rgb_9c4b3a", "stone_rgb_bfa488"][seed % 4]
-        awning = ["stone_rgb_b42c28", "stone_rgb_2c6e3e", "stone_rgb_2c4e8c", "stone_rgb_c48e28"][seed % 4]
-        return {"wall": wall, "trim": "stone_rgb_d8ccb8", "roof": "stone_rgb_5a5c62",
-                "glass": "glass_rgb_446e92", "awning": awning, "pitched": "0", "modern": "0"}
+        wall = ["stone_rgb_b27858", "stone_rgb_cab898", "stone_rgb_8e4e3e", "stone_rgb_bfb4a2"][seed % 4]
+        awning = ["stone_rgb_9a2e28", "stone_rgb_2e623e", "stone_rgb_2e4c7c", "stone_rgb_b6882c"][seed % 4]
+        return {"wall": wall, "trim": "stone_rgb_ddd2be", "roof": "stone_rgb_52565e",
+                "glass": "glass_rgb_42688a", "awning": awning, "pitched": "0", "modern": "0"}
 
-    # Residential / Chauncey houses
+    # 7. Residential / West Lafayette houses (Midwest siding & brick)
     if btype in ("house", "detached", "semidetached_house", "residential") and h < 10.0:
-        wall = ["stone_rgb_d0c4b0", "stone_rgb_b89e82", "stone_rgb_a85842", "stone_rgb_9ba8a4", "stone_rgb_c4b292"][seed % 5]
-        roof = ["stone_rgb_565a62", "stone_rgb_6e5446", "stone_rgb_4c5860"][seed % 3]
-        return {"wall": wall, "trim": "stone_rgb_e0d8cc", "roof": roof,
-                "glass": "glass_rgb_406280", "pitched": "1", "modern": "0"}
+        wall = ["stone_rgb_d2c8b8", "stone_rgb_9aa89c", "stone_rgb_92a0ae", "stone_rgb_dcd6ca", "stone_rgb_985644"][seed % 5]
+        roof = ["stone_rgb_4c5058", "stone_rgb_624e42", "stone_rgb_465058"][seed % 3]
+        return {"wall": wall, "trim": "stone_rgb_e4ded2", "roof": roof,
+                "glass": "glass_rgb_3e5e7c", "pitched": "1", "modern": "0"}
 
-    # Classic Purdue red-brown brick + Indiana limestone academic & residence halls
-    brick = ["stone_rgb_9e4836", "stone_rgb_a8523e", "stone_rgb_904032", "stone_rgb_b05a42"][seed % 4]
-    roof = ["stone_rgb_586670", "stone_rgb_4e8474", "stone_rgb_7a5244", "stone_rgb_646870"][seed % 4]
+    # 8. Classic Purdue academic & residence halls: earthy red-brown brick & warm tan brick + Indiana limestone
+    brick = ["stone_rgb_8e4c3a", "stone_rgb_9c5842", "stone_rgb_824638", "stone_rgb_b68a6a", "stone_rgb_a66248"][seed % 5]
+    roof = ["stone_rgb_505862", "stone_rgb_4c7468", "stone_rgb_665248", "stone_rgb_585e66"][seed % 4]
     pitched = "1" if (btype in ("university", "dormitory", "church") and h < 18.0 and (seed % 3 != 0)) else "0"
-    return {"wall": brick, "trim": "stone_rgb_dacdb6", "roof": roof,
-            "glass": "glass_rgb_466e94", "pitched": pitched, "modern": "0"}
+    return {"wall": brick, "trim": "stone_rgb_ded2bc", "roof": roof,
+            "glass": "glass_rgb_446c90", "pitched": pitched, "modern": "0"}
 
 
 def build_bell_tower(mb: MeshBuilder, cx: float, cz: float) -> None:
