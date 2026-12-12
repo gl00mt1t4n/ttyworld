@@ -71,7 +71,7 @@ function loadMesh(wasm, bytes, builtIn) {
 let wasm, selected = 'taj_mahal_hd', request = 0, pending = 0;
 let camera, currentTime, pointer;
 let metricScene, ground;
-const keys = new Set(), commands = new Set(['w','a','s','d','ArrowLeft','ArrowRight','ArrowUp','ArrowDown']);
+const keys = new Set(), commands = new Set(['w','a','s','d',' ','Shift','ArrowLeft','ArrowRight','ArrowUp','ArrowDown']);
 
 function resetView() {
   if (metricScene) {
@@ -79,15 +79,13 @@ function resetView() {
   } else if (selected === 'observatory' || selected === 'observatory_hd') {
     camera = {yaw: 0, pitch: .04, distance: 0, x: 0, y: 1.65, z: -8};
   } else if (selected === 'taj_mahal_hd') {
-    camera = {yaw: -.28, pitch: -.08, distance: 4.1, x: 0, y: .15, z: -.4};
+    camera = {yaw: -.28, pitch: -.06, distance: 0, x: -1.12, y: .45, z: -4.3};
   } else if (selected === 'taj_mahal') {
-    camera = {yaw: -.34, pitch: -.11, distance: 1.95, x: 0, y: 0, z: 0};
+    camera = {yaw: -.34, pitch: -.11, distance: 0, x: -.65, y: .21, z: -1.83};
   } else {
-    camera = {yaw: -.65, pitch: -.3, distance: 3.4, x: 0, y: 0, z: 0};
+    camera = {yaw: -.65, pitch: -.22, distance: 0, x: -2.0, y: .8, z: -2.6};
   }
-  keysHelp.textContent = ground
-    ? 'Focus the view. Walk with WASD. Look with arrows or drag. Press H for HUD.'
-    : 'Focus the view. Orbit with A/D, arrows, or drag. Zoom with W / S. Press H for HUD.';
+  keysHelp.textContent = 'Focus the view. Walk with WASD, Space up, Shift down. Look with arrows or drag. Press H for HUD.';
   redraw();
 }
 
@@ -100,7 +98,7 @@ function draw(time) {
     const active = key => Number(keys.has(key));
     look(camera, (active('ArrowLeft')-active('ArrowRight'))*seconds*1.6,
                  (active('ArrowUp')-active('ArrowDown'))*seconds*1.6);
-    move(camera, active('w')-active('s'), active('d')-active('a'), seconds, ground);
+    move(camera, active('w')-active('s'), active('d')-active('a'), seconds, ground, active(' ')-active('Shift'));
     currentTime = time;
   } else currentTime = undefined;
   const surface = isCanvasMode(renderMode) ? canvas : view;
@@ -267,7 +265,7 @@ async function choose(name, localFile) {
     floor = name === 'observatory' ? observatoryFloor(wasm) : null;
     selected = name;
     metricScene = nextMetricScene;
-    ground = metricScene?.ground ?? ((name === 'observatory' || name === 'observatory_hd') ? observatoryGround : null);
+    ground = metricScene?.ground ?? (name === 'observatory' ? observatoryGround : null);
     keys.clear();
     currentTime = undefined;
     if (probe) probe.asset = {

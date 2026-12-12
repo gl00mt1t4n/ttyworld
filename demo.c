@@ -60,7 +60,7 @@ static ObjMesh *load_obj(const char *path, int center) {
 int main(int argc, char **argv) {
     TtyMesh mesh = {cube_vertices, cube_faces, sizeof cube_faces / sizeof *cube_faces};
     int bench = 0;
-    int color = 0, lit = 0, shaped = 0, atmo = 0, anchor = 0, neural = 0, live = 0, sun_preset = 0;
+    int color = 0, lit = 0, shaped = 0, atmo = 0, anchor = 0, neural = 0, live = 0, dump = 0, present_mode = 1, sun_preset = 0;
     int width = 48, height = 20;
     const char *path = NULL;
     TtyLights lights = {.ambient = 0.08, .direct = 0.9, .sun = {-2,4,1}};
@@ -80,6 +80,11 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--atmo")) atmo = 1;
         else if (!strcmp(argv[i], "--anchor")) anchor = 1;
         else if (!strcmp(argv[i], "--live")) live = 1;
+        else if (!strcmp(argv[i], "--dump-frame")) dump = 1;
+        else if (!strcmp(argv[i], "--mode") && i + 1 < argc) {
+            present_mode = atoi(argv[++i]);
+            if (present_mode < 0 || present_mode > 3) goto usage;
+        }
         else if (!strcmp(argv[i], "--codec") && i + 1 < argc) {
             const char *c = argv[++i];
             if (!strcmp(c, "neural")) { neural = 1; shaped = 1; }
@@ -105,7 +110,7 @@ int main(int argc, char **argv) {
     lit |= color | shaped;
     int is_hd_taj = path && strstr(path, "taj_mahal_hd") != NULL;
     int is_hd_obs = path && strstr(path, "observatory_hd") != NULL;
-    int keep_world = live && (is_hd_taj || is_hd_obs || (path && strstr(path, "observatory") != NULL));
+    int keep_world = (live || dump) && (is_hd_taj || is_hd_obs || (path && strstr(path, "observatory") != NULL));
     ObjMesh *loaded = path ? load_obj(path, !keep_world) : NULL;
     if (path && !loaded) return 1;
     if (loaded) mesh = (TtyMesh){loaded->vertices, loaded->triangles, loaded->triangles_used};
@@ -122,6 +127,67 @@ int main(int argc, char **argv) {
         faces[mesh.count] = (TtyTriangle){n,n+1,n+2,'.',0};
         faces[mesh.count+1] = (TtyTriangle){n,n+2,n+3,'.',0};
         mesh = (TtyMesh){vertices, faces, mesh.count + 2};
+    }
+    if (dump) {
+        double ext = 1.5;
+        if (loaded) {
+            for (size_t i = 0; i < loaded->vertices_used; ++i) {
+                TtyVertex v = loaded->vertices[i];
+                double r = fabs(v.x);
+                if (fabs(v.y) > r) r = fabs(v.y);
+                if (fabs(v.z) > r) r = fabs(v.z);
+                if (r > ext) ext = r;
+            }
+        }
+        double shadow_ext = ext * 1.25;
+        if (shadow_ext > 200.0) shadow_ext = 200.0;
+        size_t cnt = (size_t)width * (size_t)height;
+        size_t scnt = (size_t)(width * TTY_SUB_X) * (size_t)(height * TTY_SUB_Y);
+        char *dg = malloc(cnt);
+        double *dd = malloc(cnt * sizeof *dd);
+        TtyRGB *dfg = malloc(cnt * sizeof *dfg);
+        TtyRGB *dbg = malloc(cnt * sizeof *dbg);
+        double *sd = malloc(scnt * sizeof *sd);
+        unsigned *sf = malloc(scnt * sizeof *sf);
+        TtyRGB *sc = malloc(scnt * sizeof *sc);
+        float *br = malloc(cnt * sizeof *br);
+        float *bgc = malloc(cnt * sizeof *bgc);
+        float *bb = malloc(cnt * sizeof *bb);
+        double dmap[128 * 128];
+        if (!dg || !dd || !dfg || !dbg || !sd || !sf || !sc || !br || !bgc || !bb) {
+            free(dg); free(dd); free(dfg); free(dbg); free(sd); free(sf); free(sc);
+            free(br); free(bgc); free(bb); free(loaded);
+            return 1;
+        }
+        TtyFrame df = {width, height, 0.5, dg, dd, NULL};
+        TtyView dv = is_hd_obs
+            ? (TtyView){.yaw = 0.0, .pitch = 0.04, .distance = 0.0, .target = {0.0, 1.65, -8.0}}
+            : (TtyView){.yaw = -0.28, .pitch = -0.06, .distance = 0.0, .target = {-1.12, 0.45, -4.3}};
+        TtyLights dl = {.sun = {-2.5, 3.2, -1.8}, .ambient = 0.06, .direct = 0.60};
+        TtySunPass dsun = tty_shadow(mesh, dl.sun, (TtyShadow){dmap, 128, shadow_ext});
+        TtyRGB sky_t = {12, 26, 52}, sky_h = {62, 92, 128};
+        TtyShapeOptions dopts = {
+            .dual_color = 1, .crease_boost = 1, .world_anchor = 1,
+            .sky_gradient = 1, .sky_top = sky_t, .sky_horizon = sky_h,
+            .present_mode = present_mode,
+        };
+        tty_render_shaped(df, mesh, dv, dl, &dsun, (TtySubBuffer){sd, sf, sc}, dfg, dbg, &dopts);
+        float fext = (float)shadow_ext;
+        TtyPostOptions dpopts = {
+            .enable_ssao = 1, .enable_fog = 1, .enable_bloom = 1,
+            .ssao_strength = 0.52f, .ssao_radius = fext * 0.08f > 0.25f ? fext * 0.08f : 0.25f,
+            .fog_start = fext * 0.65f, .fog_end = fext * 4.5f,
+            .sky_top = sky_t, .sky_horizon = sky_h,
+            .bloom_threshold = 0.68f, .bloom_intensity = 0.45f,
+        };
+        tty_postprocess(df, dfg, present_mode != TTY_PRESENT_PURE_ASCII ? dbg : NULL,
+                        (TtyPostBuffer){br, bgc, bb}, &dpopts);
+        fwrite(dg, 1, cnt, stdout);
+        fwrite(dfg, 3, cnt, stdout);
+        fwrite(dbg, 3, cnt, stdout);
+        free(dg); free(dd); free(dfg); free(dbg); free(sd); free(sf); free(sc);
+        free(br); free(bgc); free(bb); free(loaded);
+        return fflush(stdout) == EOF;
     }
     if (live) {
         double ext = 3.0;

@@ -24,11 +24,13 @@ test: test_renderer test_mesh
 	./test_renderer
 	./test_mesh
 
-check: web
+check: all web
 	$(CC) $(STRICT_CFLAGS) -fsyntax-only ttyworld.c mesh.c demo.c bench.c term_live.c test_renderer.c test_mesh.c
 	$(CC) -O1 -g -std=c17 -fsanitize=address,undefined -fno-omit-frame-pointer ttyworld.c test_renderer.c -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc $(LDLIBS) -o /tmp/ttyworld_san_r && /tmp/ttyworld_san_r && rm -f /tmp/ttyworld_san_r
 	$(CC) -O1 -g -std=c17 -fsanitize=address,undefined -fno-omit-frame-pointer mesh.c test_mesh.c $(LDLIBS) -o /tmp/ttyworld_san_m && /tmp/ttyworld_san_m && rm -f /tmp/ttyworld_san_m
 	node --check web/viewer.js
+	node web/test_walk.mjs
+	node tools/test_parity.mjs
 
 WASM_CC ?= clang
 web: web/ttyworld.wasm

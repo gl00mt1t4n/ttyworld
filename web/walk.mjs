@@ -47,9 +47,19 @@ export function metricWalk({schema_version, units, mesh, spawn, walkable}) {
   return {mesh, spawn, ground: {speed: 1.4, open}};
 }
 
-export function move(camera, forward, side, seconds, ground) {
-  if (ground) {
-    const step = ground.speed * Math.min(seconds, .05) / (Math.hypot(forward, side) || 1);
+export function move(camera, forward, side, seconds, ground, vertical = 0) {
+  const dt = Math.min(seconds, .05);
+  if (camera.distance === 0) {
+    const speed = ground ? ground.speed : 3.0;
+    const step = speed * dt / (Math.hypot(forward, side) || 1);
+    const s = Math.sin(camera.yaw), c = Math.cos(camera.yaw);
+    const x = camera.x + (side*c - forward*s)*step;
+    const z = camera.z + (forward*c + side*s)*step;
+    if (!ground || ground.open(x, camera.z)) camera.x = x;
+    if (!ground || ground.open(camera.x, z)) camera.z = z;
+    if (vertical) camera.y += vertical * speed * 0.85 * dt;
+  } else if (ground) {
+    const step = ground.speed * dt / (Math.hypot(forward, side) || 1);
     const s = Math.sin(camera.yaw), c = Math.cos(camera.yaw);
     const x = camera.x + (side*c - forward*s)*step;
     const z = camera.z + (forward*c + side*s)*step;

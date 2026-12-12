@@ -135,14 +135,14 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
     fputs("\033[?1049h\033[?25l\033[?1002h\033[?1006h\033[>11u\033[2J", stdout);
     fflush(stdout);
 
-    int walk_mode = is_hd_obs ? 1 : (is_hd_taj ? 0 : 1);
+    int walk_mode = 1; /* Always default to Walk mode across all scenes */
     double walk_speed = model_extent * 0.9;
     if (walk_speed < 1.2) walk_speed = 1.2;
     TtyView view;
     if (is_hd_obs) {
         view = (TtyView){.yaw = 0.0, .pitch = 0.04, .distance = 0.0, .target = {0.0, 1.65, -8.0}};
     } else if (is_hd_taj) {
-        view = (TtyView){.yaw = -0.28, .pitch = -0.08, .distance = 4.1, .target = {0.0, 0.15, -0.4}};
+        view = (TtyView){.yaw = -0.28, .pitch = -0.06, .distance = 0.0, .target = {-1.12, 0.45, -4.3}};
     } else {
         view = (TtyView){.yaw = 0.0, .pitch = 0.06, .distance = 0.0,
                          .target = {0.0, model_extent * 0.05, -model_extent * 1.45}};
@@ -250,8 +250,8 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
                             else if (ch == 's') { k_s = pressed; if (pressed) t_s = now; }
                             else if (ch == 'a') { k_a = pressed; if (pressed) t_a = now; }
                             else if (ch == 'd') { k_d = pressed; if (pressed) t_d = now; }
-                            else if (ch == 'e' || ch == 'r') { k_up = pressed; if (pressed) t_up = now; }
-                            else if (ch == 'c' || ch == 'f') { k_dn = pressed; if (pressed) t_dn = now; }
+                            else if (ch == ' ' || ch == 'e' || ch == 'r') { k_up = pressed; if (pressed) t_up = now; }
+                            else if (ch == 57441 || ch == 57447 || ch == 'c' || ch == 'f') { k_dn = pressed; if (pressed) t_dn = now; }
                             else if (ch == 'j') { k_yl = pressed; if (pressed) t_yl = now; }
                             else if (ch == 'l') { k_yr = pressed; if (pressed) t_yr = now; }
                             else if (ch == 'i') { k_pu = pressed; if (pressed) t_pu = now; }
@@ -273,8 +273,7 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
                                         view.pitch = -0.15;
                                     }
                                     hist.prev_width = 0;
-                                } else if (ch == ' ') auto_orbit = !auto_orbit;
-                                else if (ch == '1') { preset = 0; shadow_dirty = 1; }
+                                } else if (ch == '1') { preset = 0; shadow_dirty = 1; }
                                 else if (ch == '2') { preset = 1; shadow_dirty = 1; }
                                 else if (ch == '3') { preset = 2; shadow_dirty = 1; }
                                 else if (ch == 'x') style_mode = (style_mode + 1) % 5;
@@ -314,13 +313,12 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
                 else if (c == 's' || c == 'S') t_s = now;
                 else if (c == 'a' || c == 'A') t_a = now;
                 else if (c == 'd' || c == 'D') t_d = now;
-                else if (c == 'e' || c == 'E' || c == 'r' || c == 'R') t_up = now;
+                else if (c == ' ' || c == 'e' || c == 'E' || c == 'r' || c == 'R') t_up = now;
                 else if (c == 'c' || c == 'C' || c == 'f' || c == 'F') t_dn = now;
                 else if (c == 'j' || c == 'J') t_yl = now;
                 else if (c == 'l' || c == 'L') t_yr = now;
                 else if (c == 'i' || c == 'I') t_pu = now;
                 else if (c == 'k' || c == 'K') t_pd = now;
-                else if (c == ' ') auto_orbit = !auto_orbit;
                 else if (c == '1') { preset = 0; shadow_dirty = 1; }
                 else if (c == '2') { preset = 1; shadow_dirty = 1; }
                 else if (c == '3') { preset = 2; shadow_dirty = 1; }
@@ -516,7 +514,7 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
         size_t pos = (size_t)(p - out_buf);
         pos += (size_t)snprintf(
             out_buf + pos, out_cap - pos,
-            "\033[%d;1H\033[0m\033[K\033[7m ttyworld \033[0m %s | %s | %.0ffps | %s | %s | M:mode WASD:move Mouse/Arrows:look Tab:walk/orbit 1-3:time X:style Q:quit\033[?2026l",
+            "\033[%d;1H\033[0m\033[K\033[7m ttyworld \033[0m %s | %s | %.0ffps | %s | %s | WASD:walk Space:up Shift:down Mouse/Arrows:look M:mode 1-3:time X:style Q:quit\033[?2026l",
             rows + 1, label, mode_names[present_mode], fps,
             preset_names[preset], style_names[style_mode]);
 
