@@ -129,8 +129,8 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent) {
 
     signal(SIGINT, on_sig);
     signal(SIGTERM, on_sig);
-    /* Alternate screen + hide cursor + SGR mouse drag + Kitty keyboard protocol (press+release). */
-    fputs("\033[?1049h\033[?25l\033[?1002h\033[?1006h\033[>3u\033[2J", stdout);
+    /* Alternate screen + hide cursor + SGR mouse drag + Kitty keyboard protocol (flags=11: all keys + press/release). */
+    fputs("\033[?1049h\033[?25l\033[?1002h\033[?1006h\033[>11u\033[2J", stdout);
     fflush(stdout);
 
     int walk_mode = 1;
@@ -241,6 +241,7 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent) {
                         else if (fin == 'B') { k_pd = pressed; if (pressed) t_pd = now; }
                         else if (fin == 'u' && has_p1) {
                             int ch = (p1 >= 'A' && p1 <= 'Z') ? (p1 + 32) : p1;
+                            if (ch == 'c' && p2 >= 5 && ((p2 - 1) & 4)) { stop_live = 1; break; }
                             if (ch == 'w') { k_w = pressed; if (pressed) t_w = now; }
                             else if (ch == 's') { k_s = pressed; if (pressed) t_s = now; }
                             else if (ch == 'a') { k_a = pressed; if (pressed) t_a = now; }
