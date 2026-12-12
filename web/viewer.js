@@ -57,7 +57,7 @@ syncSurface();
 
 async function openRenderer() {
   const start = probe && now();
-  const response = await fetch(new URL('ttyworld.wasm?v=4', import.meta.url));
+  const response = await fetch(new URL('ttyworld.wasm?v=5', import.meta.url));
   if (!response.ok) throw new Error(`Renderer HTTP ${response.status}`);
   const bytes = await response.arrayBuffer();
   const fetched = probe && now();

@@ -458,7 +458,32 @@ void tty_solve_shapes(TtyFrame frame, TtySubBuffer sub,
                     static const char pure_ramp[] = " .',:-~;=+*oO#%@";
                     char g_out;
                     if (occ < 8) {
-                        g_out = tty_edge_lut[occ_mask];
+                        /* Calm directional silhouette strokes (no noisy letters/punctuation). */
+                        int top = ((occ_mask >> 0) & 1) + ((occ_mask >> 1) & 1) + ((occ_mask >> 2) & 1) + ((occ_mask >> 3) & 1);
+                        int bot = ((occ_mask >> 4) & 1) + ((occ_mask >> 5) & 1) + ((occ_mask >> 6) & 1) + ((occ_mask >> 7) & 1);
+                        int lft = ((occ_mask >> 0) & 1) + ((occ_mask >> 2) & 1) + ((occ_mask >> 4) & 1) + ((occ_mask >> 6) & 1);
+                        int rgt = ((occ_mask >> 1) & 1) + ((occ_mask >> 3) & 1) + ((occ_mask >> 5) & 1) + ((occ_mask >> 7) & 1);
+                        int q_tl = ((occ_mask >> 0) & 1) + ((occ_mask >> 2) & 1);
+                        int q_tr = ((occ_mask >> 1) & 1) + ((occ_mask >> 3) & 1);
+                        int q_bl = ((occ_mask >> 4) & 1) + ((occ_mask >> 6) & 1);
+                        int q_br = ((occ_mask >> 5) & 1) + ((occ_mask >> 7) & 1);
+                        if (occ <= 2) {
+                            g_out = (bot > top) ? '.' : '\'';
+                        } else if (lft == 0 || rgt == 0) {
+                            g_out = '|';
+                        } else if (top == 0) {
+                            g_out = '_';
+                        } else if (bot == 0) {
+                            g_out = '-';
+                        } else if ((q_tl + q_br) >= (q_tr + q_bl) + 2) {
+                            g_out = '\\';
+                        } else if ((q_tr + q_bl) >= (q_tl + q_br) + 2) {
+                            g_out = '/';
+                        } else {
+                            float eff = clamp01(ml * ((float)occ * 0.125f));
+                            int ri = 1 + (int)(eff * (float)(sizeof(pure_ramp) - 3) + 0.5f);
+                            g_out = pure_ramp[ri];
+                        }
                     } else {
                         int ri = 1 + (int)(clamp01(ml) * (float)(sizeof(pure_ramp) - 3) + 0.5f);
                         g_out = pure_ramp[ri];
