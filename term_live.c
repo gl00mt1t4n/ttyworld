@@ -202,7 +202,7 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent) {
                         if (kbuf[j] == 'M' && (btn & 3) == 0) {
                             if (mouse_down) {
                                 view.yaw -= (mx - last_mx) * 0.032;
-                                view.pitch += (my - last_my) * 0.042;
+                                view.pitch -= (my - last_my) * 0.042;
                             }
                             mouse_down = 1;
                             last_mx = mx;
@@ -355,8 +355,8 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent) {
         double look_spd = 1.6 * dt;
         if (is_yl) view.yaw += look_spd;
         if (is_yr) view.yaw -= look_spd;
-        if (is_pu) view.pitch += look_spd * 0.8;
-        if (is_pd) view.pitch -= look_spd * 0.8;
+        if (is_pu) view.pitch -= look_spd * 0.8;
+        if (is_pd) view.pitch += look_spd * 0.8;
 
         if (walk_mode) {
             double fwd = (double)is_w - (double)is_s;
