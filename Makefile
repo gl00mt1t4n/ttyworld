@@ -2,7 +2,7 @@ CFLAGS ?= -O3 -std=c17 -Wall -Wextra -Wpedantic
 STRICT_CFLAGS := -O2 -std=c17 -Wall -Wextra -Wpedantic -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wnull-dereference -Wformat=2 -Werror
 LDLIBS += -lm
 
-.PHONY: all test check web serve bench-browser smoke-browser clean
+.PHONY: all test check web serve ssh bench-browser smoke-browser clean
 all: ttyworld
 
 ttyworld: ttyworld_mt.o demo.o bench.o mesh.o term_live.o
@@ -52,5 +52,10 @@ web/ttyworld.wasm: web/viewer.c ttyworld.c ttyworld.h font_shapes.h ttyworld_cod
 		-Iweb/freestanding -nostdlib -Wl,--no-entry,--allow-undefined,--strip-all,-z,stack-size=262144 \
 		web/viewer.c ttyworld.c mesh.c -o $@
 
+ttyworld-ssh: ttyworld_ssh.c ttyworld.o mesh.o ttyworld.h mesh.h
+	$(CC) $(CFLAGS) ttyworld_ssh.c ttyworld.o mesh.o -pthread -lssh $(LDLIBS) -o $@
+
+ssh: ttyworld-ssh
+
 clean:
-	rm -f *.o ttyworld test_renderer test_mesh web/ttyworld.wasm
+	rm -f *.o ttyworld ttyworld-ssh test_renderer test_mesh web/ttyworld.wasm

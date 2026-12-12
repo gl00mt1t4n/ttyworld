@@ -1,0 +1,1038 @@
+/* ttyworld_ssh.c — Native C17 multi-client SSH 3D ASCII world server (libssh + pthreads).
+ *
+ * Preloads shared read-only scenes once at startup (Purdue Campus, Sponza, Taj Mahal,
+ * Observatory) so dozens of concurrent SSH players share the same geometry & chunk grids.
+ *
+ * Usage:
+ *   ./ttyworld-ssh [--port 2222] [--bind 0.0.0.0] [--key ttyworld_host_ed25519_key]
+ *
+ * Connect:
+ *   ssh -p 2222 localhost            # Purdue Campus + Chauncey (359K tris)
+ *   ssh -p 2222 sponza@localhost     # Crytek Sponza Palace (262K tris)
+ *   ssh -p 2222 taj@localhost        # Taj Mahal HD
+ *   ssh -p 2222 obs@localhost        # Observatory HD
+ */
+
+#define _POSIX_C_SOURCE 200809L
+
+#include "mesh.h"
+#include "ttyworld.h"
+
+#include <libssh/callbacks.h>
+#include <libssh/libssh.h>
+#include <libssh/server.h>
+
+#include <ctype.h>
+#include <errno.h>
+#include <math.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+enum {
+    MAX_SCENES = 4,
+    MAX_PLAYERS = 64,
+    MAX_W = 240,
+    MAX_H = 100,
+    MAX_CELLS = MAX_W * MAX_H,
+    MAX_SUB = MAX_CELLS * TTY_SUB_X * TTY_SUB_Y,
+    MAP_W = 28,
+    MAP_H = 14,
+};
+
+typedef struct {
+    const char *id;
+    const char *label;
+    const char *path;
+    ObjMesh *obj;
+    TtyMesh mesh;
+    double extent;
+    size_t max_vi;
+    TtyChunk chunks[TTY_MAX_CHUNKS];
+    unsigned *tri_indices;
+    TtyNormal *vert_normals;
+    TtyChunkGrid base_grid; /* Shared read-only spatial grid (chunks, tri_indices, vert_normals) */
+    double shadow_d[128 * 128];
+    TtySunPass day_sun;
+    /* Pre-baked top-down minimap */
+    char map_cells[MAP_W * MAP_H];
+    unsigned char map_lvl[MAP_W * MAP_H];
+    double map_cx, map_cz, map_half;
+    TtyView spawn;
+} SharedScene;
+
+typedef struct {
+    int active;
+    int scene_idx;
+    double x, y, z;
+    char name[32];
+} PlayerSlot;
+
+static SharedScene g_scenes[MAX_SCENES];
+static int g_scene_count = 0;
+static PlayerSlot g_players[MAX_PLAYERS];
+static pthread_mutex_t g_player_mu = PTHREAD_MUTEX_INITIALIZER;
+static volatile sig_atomic_t g_stop = 0;
+
+static void on_signal(int sig) {
+    (void)sig;
+    g_stop = 1;
+}
+
+static double mono_sec(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+}
+
+static void sleep_ms(int ms) {
+    if (ms <= 0) return;
+    struct timespec ts = {ms / 1000, (long)(ms % 1000) * 1000000L};
+    nanosleep(&ts, NULL);
+}
+
+static inline char *put_str(char *p, const char *s) {
+    while (*s) *p++ = *s++;
+    return p;
+}
+
+static inline char *put_u8(char *p, unsigned char v) {
+    if (v >= 100) {
+        *p++ = (char)('0' + v / 100);
+        *p++ = (char)('0' + (v / 10) % 10);
+        *p++ = (char)('0' + v % 10);
+    } else if (v >= 10) {
+        *p++ = (char)('0' + v / 10);
+        *p++ = (char)('0' + v % 10);
+    } else {
+        *p++ = (char)('0' + v);
+    }
+    return p;
+}
+
+static inline char *put_u16(char *p, int v) {
+    if (v >= 100) {
+        *p++ = (char)('0' + (v / 100) % 10);
+        *p++ = (char)('0' + (v / 10) % 10);
+        *p++ = (char)('0' + v % 10);
+    } else if (v >= 10) {
+        *p++ = (char)('0' + v / 10);
+        *p++ = (char)('0' + v % 10);
+    } else {
+        *p++ = (char)('0' + v);
+    }
+    return p;
+}
+
+static int load_shared_scene(SharedScene *sc, const char *id, const char *label,
+                             const char *path, TtyView spawn) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    char *buf = malloc(OBJ_BYTES);
+    ObjMesh *obj = calloc(1, sizeof *obj);
+    if (!buf || !obj) {
+        fclose(f); free(buf); free(obj);
+        return 0;
+    }
+    size_t n = fread(buf, 1, OBJ_BYTES, f);
+    fclose(f);
+    if (obj_parse(obj, buf, n) != 0) {
+        free(buf); free(obj);
+        return 0;
+    }
+    free(buf);
+
+    sc->id = id;
+    sc->label = label;
+    sc->path = path;
+    sc->obj = obj;
+    sc->mesh = (TtyMesh){obj->vertices, obj->triangles, obj->triangles_used};
+    sc->spawn = spawn;
+
+    double ext = 1.5;
+    for (size_t i = 0; i < obj->vertices_used; ++i) {
+        TtyVertex v = obj->vertices[i];
+        double r = fabs(v.x);
+        if (fabs(v.y) > r) r = fabs(v.y);
+        if (fabs(v.z) > r) r = fabs(v.z);
+        if (r > ext) ext = r;
+    }
+    sc->extent = ext > 200.0 ? 200.0 : ext;
+
+    size_t max_vi = obj->vertices_used ? obj->vertices_used : 1;
+    sc->max_vi = max_vi;
+    sc->tri_indices = malloc((sc->mesh.count ? sc->mesh.count : 1) * sizeof *sc->tri_indices);
+    sc->vert_normals = malloc(max_vi * sizeof *sc->vert_normals);
+    if (!sc->tri_indices || !sc->vert_normals) return 0;
+
+    sc->base_grid = (TtyChunkGrid){
+        .chunks = sc->chunks,
+        .chunk_cap = TTY_MAX_CHUNKS,
+        .chunk_count = 0,
+        .tri_indices = sc->tri_indices,
+        .tri_cap = sc->mesh.count,
+        .vert_cache = NULL,
+        .vert_stamp = NULL,
+        .vert_normals = sc->vert_normals,
+        .vert_cap = max_vi,
+        .frame_stamp = 0,
+    };
+    tty_build_chunks(sc->mesh, &sc->base_grid);
+
+    TtyVertex sun_dir = {-2.5, 3.2, -1.8};
+    sc->day_sun = tty_shadow(sc->mesh, sun_dir, (TtyShadow){sc->shadow_d, 128, sc->extent * 1.25});
+
+    /* Pre-bake 28x14 ASCII minimap */
+    memset(sc->map_cells, ' ', sizeof sc->map_cells);
+    memset(sc->map_lvl, 0, sizeof sc->map_lvl);
+    double mnx = 1e30, mxx = -1e30, mny = 1e30, mxy = -1e30, mnz = 1e30, mxz = -1e30;
+    size_t step_m = sc->mesh.count > 40000 ? sc->mesh.count / 40000 : 1;
+    for (size_t i = 0; i < sc->mesh.count; i += step_m) {
+        TtyVertex v = sc->mesh.vertices[sc->mesh.triangles[i].a];
+        if (v.x < mnx) mnx = v.x;
+        if (v.x > mxx) mxx = v.x;
+        if (v.y < mny) mny = v.y;
+        if (v.y > mxy) mxy = v.y;
+        if (v.z < mnz) mnz = v.z;
+        if (v.z > mxz) mxz = v.z;
+    }
+    double span = (mxx - mnx) > (mxz - mnz) ? (mxx - mnx) : (mxz - mnz);
+    if (span < 1.0) span = 1.0;
+    sc->map_cx = 0.5 * (mnx + mxx);
+    sc->map_cz = 0.5 * (mnz + mxz);
+    sc->map_half = span * 0.54;
+    double inv_y = 1.0 / ((mxy - mny) > 1.0 ? (mxy - mny) : 1.0);
+    for (size_t i = 0; i < sc->mesh.count; i += step_m) {
+        TtyVertex v = sc->mesh.vertices[sc->mesh.triangles[i].a];
+        int mx = (int)(((v.x - (sc->map_cx - sc->map_half)) / (2.0 * sc->map_half)) * (double)MAP_W);
+        int mz = MAP_H - 1 - (int)(((v.z - (sc->map_cz - sc->map_half)) / (2.0 * sc->map_half)) * (double)MAP_H);
+        if (mx < 0 || mx >= MAP_W || mz < 0 || mz >= MAP_H) continue;
+        double h = (v.y - mny) * inv_y;
+        unsigned char lv = h > 0.28 ? 3 : (h > 0.04 ? 2 : 1);
+        size_t mi = (size_t)mz * MAP_W + (size_t)mx;
+        if (lv > sc->map_lvl[mi]) {
+            sc->map_lvl[mi] = lv;
+            sc->map_cells[mi] = lv == 3 ? '#' : (lv == 2 ? '+' : '.');
+        }
+    }
+    fprintf(stderr, "[ttyworld-ssh] Loaded %-14s (%zu tris, %zu verts, %u chunks)\n",
+            sc->label, sc->mesh.count, obj->vertices_used, sc->base_grid.chunk_count);
+    return 1;
+}
+
+static int find_scene_for_user(const char *user) {
+    if (!user || !*user) return 0;
+    char low[64];
+    size_t i = 0;
+    for (; user[i] && i + 1 < sizeof low; ++i) low[i] = (char)tolower((unsigned char)user[i]);
+    low[i] = '\0';
+    for (int s = 0; s < g_scene_count; ++s) {
+        if (strstr(low, g_scenes[s].id) != NULL) return s;
+    }
+    return 0;
+}
+
+typedef struct {
+    ssh_session session;
+    ssh_channel channel;
+    int cols;
+    int rows;
+    int pty_ok;
+    int shell_ok;
+    int auth_ok;
+    char username[32];
+} SshClientState;
+
+static int cb_auth_none(ssh_session session, const char *user, void *userdata) {
+    (void)session;
+    SshClientState *st = userdata;
+    if (user) snprintf(st->username, sizeof st->username, "%s", user);
+    st->auth_ok = 1;
+    return SSH_AUTH_SUCCESS;
+}
+
+static int cb_auth_password(ssh_session session, const char *user, const char *pass, void *userdata) {
+    (void)session; (void)pass;
+    SshClientState *st = userdata;
+    if (user) snprintf(st->username, sizeof st->username, "%s", user);
+    st->auth_ok = 1;
+    return SSH_AUTH_SUCCESS;
+}
+
+static int cb_auth_pubkey(ssh_session session, const char *user, struct ssh_key_struct *pubkey,
+                          char signature_state, void *userdata) {
+    (void)session; (void)pubkey; (void)signature_state;
+    SshClientState *st = userdata;
+    if (user) snprintf(st->username, sizeof st->username, "%s", user);
+    st->auth_ok = 1;
+    return SSH_AUTH_SUCCESS;
+}
+
+static int cb_pty_request(ssh_session session, ssh_channel channel, const char *term,
+                          int cols, int rows, int pxwidth, int pxheight, void *userdata) {
+    (void)session; (void)channel; (void)term; (void)pxwidth; (void)pxheight;
+    SshClientState *st = userdata;
+    st->cols = cols > 20 ? cols : 80;
+    st->rows = rows > 8 ? rows : 24;
+    st->pty_ok = 1;
+    return 0;
+}
+
+static int cb_pty_winchange(ssh_session session, ssh_channel channel,
+                            int cols, int rows, int pxwidth, int pxheight, void *userdata) {
+    (void)session; (void)channel; (void)pxwidth; (void)pxheight;
+    SshClientState *st = userdata;
+    if (cols > 20) st->cols = cols;
+    if (rows > 8) st->rows = rows;
+    return 0;
+}
+
+static int cb_shell_request(ssh_session session, ssh_channel channel, void *userdata) {
+    (void)session; (void)channel;
+    SshClientState *st = userdata;
+    st->shell_ok = 1;
+    return 0;
+}
+
+static ssh_channel cb_channel_open(ssh_session session, void *userdata) {
+    SshClientState *st = userdata;
+    if (st->channel != NULL) return NULL;
+    st->channel = ssh_channel_new(session);
+    return st->channel;
+}
+
+static int channel_write_all(ssh_channel ch, const char *buf, size_t len) {
+    size_t off = 0;
+    while (off < len) {
+        int n = ssh_channel_write(ch, buf + off, (uint32_t)(len - off));
+        if (n <= 0) return -1;
+        off += (size_t)n;
+    }
+    return 0;
+}
+
+static int claim_player_slot(int scene_idx, const char *name) {
+    pthread_mutex_lock(&g_player_mu);
+    int slot = -1;
+    for (int i = 0; i < MAX_PLAYERS; ++i) {
+        if (!g_players[i].active) {
+            g_players[i].active = 1;
+            g_players[i].scene_idx = scene_idx;
+            snprintf(g_players[i].name, sizeof g_players[i].name, "%s", name && *name ? name : "guest");
+            slot = i;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_player_mu);
+    return slot;
+}
+
+static void release_player_slot(int slot) {
+    if (slot < 0 || slot >= MAX_PLAYERS) return;
+    pthread_mutex_lock(&g_player_mu);
+    g_players[slot].active = 0;
+    pthread_mutex_unlock(&g_player_mu);
+}
+
+static int count_online_players(void) {
+    int cnt = 0;
+    pthread_mutex_lock(&g_player_mu);
+    for (int i = 0; i < MAX_PLAYERS; ++i) {
+        if (g_players[i].active) ++cnt;
+    }
+    pthread_mutex_unlock(&g_player_mu);
+    return cnt;
+}
+
+static void *client_thread(void *arg) {
+    ssh_session session = (ssh_session)arg;
+    SshClientState st;
+    memset(&st, 0, sizeof st);
+    st.session = session;
+    st.cols = 100;
+    st.rows = 34;
+
+    struct ssh_server_callbacks_struct scb;
+    memset(&scb, 0, sizeof scb);
+    scb.userdata = &st;
+    scb.auth_none_function = cb_auth_none;
+    scb.auth_password_function = cb_auth_password;
+    scb.auth_pubkey_function = cb_auth_pubkey;
+    scb.channel_open_request_session_function = cb_channel_open;
+    ssh_callbacks_init(&scb);
+    ssh_set_server_callbacks(session, &scb);
+    ssh_set_auth_methods(session, SSH_AUTH_METHOD_NONE | SSH_AUTH_METHOD_PASSWORD | SSH_AUTH_METHOD_PUBLICKEY);
+
+    if (ssh_handle_key_exchange(session) != SSH_OK) {
+        ssh_disconnect(session);
+        ssh_free(session);
+        return NULL;
+    }
+
+    struct ssh_channel_callbacks_struct ccb;
+    memset(&ccb, 0, sizeof ccb);
+    ccb.userdata = &st;
+    ccb.channel_pty_request_function = cb_pty_request;
+    ccb.channel_pty_window_change_function = cb_pty_winchange;
+    ccb.channel_shell_request_function = cb_shell_request;
+    ssh_callbacks_init(&ccb);
+
+    ssh_event ev = ssh_event_new();
+    ssh_event_add_session(ev, session);
+    double handshake_deadline = mono_sec() + 12.0;
+    int ccb_set = 0;
+    while (!g_stop && (!st.auth_ok || !st.channel || !st.shell_ok)) {
+        if (mono_sec() > handshake_deadline) break;
+        if (ssh_event_dopoll(ev, 50) == SSH_ERROR) break;
+        if (st.channel && !ccb_set) {
+            ssh_set_channel_callbacks(st.channel, &ccb);
+            ccb_set = 1;
+        }
+    }
+
+    if (!st.auth_ok || !st.channel || !st.shell_ok) {
+        ssh_event_free(ev);
+        if (st.channel) ssh_channel_free(st.channel);
+        ssh_disconnect(session);
+        ssh_free(session);
+        return NULL;
+    }
+
+    int scene_idx = find_scene_for_user(st.username);
+    int slot = claim_player_slot(scene_idx, st.username);
+    if (slot < 0) {
+        const char *full_msg = "ttyworld-ssh: server is currently full (64 players). Try again shortly!\r\n";
+        (void)channel_write_all(st.channel, full_msg, strlen(full_msg));
+        ssh_channel_send_eof(st.channel);
+        ssh_channel_close(st.channel);
+        ssh_event_free(ev);
+        ssh_channel_free(st.channel);
+        ssh_disconnect(session);
+        ssh_free(session);
+        return NULL;
+    }
+
+    /* Per-session render buffers (zero steady-state allocations inside render loop!) */
+    size_t max_vi_all = 1;
+    for (int s = 0; s < g_scene_count; ++s) {
+        if (g_scenes[s].max_vi > max_vi_all) max_vi_all = g_scenes[s].max_vi;
+    }
+
+    char *glyphs = malloc(MAX_CELLS);
+    double *depth = malloc(MAX_CELLS * sizeof *depth);
+    TtyRGB *fg = malloc(MAX_CELLS * sizeof *fg);
+    TtyRGB *bg = malloc(MAX_CELLS * sizeof *bg);
+    char *sent_g = malloc(MAX_CELLS);
+    TtyRGB *sent_fg = malloc(MAX_CELLS * sizeof *sent_fg);
+    TtyRGB *sent_bg = malloc(MAX_CELLS * sizeof *sent_bg);
+    double *sub_d = malloc(MAX_SUB * sizeof *sub_d);
+    unsigned *sub_f = malloc(MAX_SUB * sizeof *sub_f);
+    TtyRGB *sub_c = malloc(MAX_SUB * sizeof *sub_c);
+    float *br = malloc(MAX_CELLS * sizeof *br);
+    float *bgc = malloc(MAX_CELLS * sizeof *bgc);
+    float *bb = malloc(MAX_CELLS * sizeof *bb);
+    char *prev_g = malloc(MAX_CELLS);
+    double *prev_d = malloc(MAX_CELLS * sizeof *prev_d);
+    TtyRGB *prev_fg = malloc(MAX_CELLS * sizeof *prev_fg);
+    TtyRGB *prev_bg = malloc(MAX_CELLS * sizeof *prev_bg);
+    TtyProjVert *vcache = malloc(max_vi_all * sizeof *vcache);
+    unsigned *vstamp = calloc(max_vi_all, sizeof *vstamp);
+    size_t out_cap = (size_t)MAX_CELLS * 64 + 4096;
+    char *out_buf = malloc(out_cap);
+
+    if (!glyphs || !depth || !fg || !bg || !sent_g || !sent_fg || !sent_bg ||
+        !sub_d || !sub_f || !sub_c || !br || !bgc || !bb ||
+        !prev_g || !prev_d || !prev_fg || !prev_bg || !vcache || !vstamp || !out_buf) {
+        free(glyphs); free(depth); free(fg); free(bg);
+        free(sent_g); free(sent_fg); free(sent_bg);
+        free(sub_d); free(sub_f); free(sub_c);
+        free(br); free(bgc); free(bb);
+        free(prev_g); free(prev_d); free(prev_fg); free(prev_bg);
+        free(vcache); free(vstamp); free(out_buf);
+        release_player_slot(slot);
+        ssh_channel_close(st.channel);
+        ssh_event_free(ev);
+        ssh_channel_free(st.channel);
+        ssh_disconnect(session);
+        ssh_free(session);
+        return NULL;
+    }
+
+    /* Alternate screen + hide cursor + SGR mouse drag */
+    const char *init_seq = "\033[?1049h\033[?25l\033[?1002h\033[?1006h\033[2J";
+    (void)channel_write_all(st.channel, init_seq, strlen(init_seq));
+
+    SharedScene *sc = &g_scenes[scene_idx];
+    TtyChunkGrid local_grid = sc->base_grid;
+    local_grid.vert_cache = vcache;
+    local_grid.vert_stamp = vstamp;
+    local_grid.frame_stamp = 0;
+
+    TtyView view = sc->spawn;
+    double floor_y = view.target.y;
+    double vel_x = 0.0, vel_y = 0.0, vel_z = 0.0;
+    int on_ground = 1, jumps_used = 0, flying = 0;
+    int sprinting = 0;
+    double last_w_tap = -10.0;
+
+    int map_open = 0;
+    int preset = 3; /* Live 120x */
+    int weather_mode = -1;
+    int palette = 0;
+    int gi_on = 1;
+    int taa_on = 1;
+    int atmo_on = 1;
+    int present_mode = TTY_PRESENT_HYBRID_2X;
+    int sent_w = 0, sent_h = 0;
+
+    double t_w = -1, t_s = -1, t_a = -1, t_d = -1, t_up = -1, t_dn = -1;
+    double t_yl = -1, t_yr = -1, t_pu = -1, t_pd = -1;
+    int mouse_down = 0, last_mx = 0, last_my = 0;
+
+    TtyTemporalHistory hist = {
+        .prev_glyphs = prev_g, .prev_depth = prev_d,
+        .prev_fg = prev_fg, .prev_bg = prev_bg,
+    };
+
+    static const char *const weather_names[5] = {"Clear", "Cloudy", "Rain", "Storm", "Snow"};
+    static const char *const mode_names[4] = {"Classic", "Hybrid2x", "Pixels2x", "PureASCII"};
+    static const char *const pal_names[6] = {"Full", "Sandstone", "Moonlit", "AmberCRT", "Blueprint", "PICO-8"};
+
+    double t_start = mono_sec();
+    double last_t = t_start;
+    double last_input = t_start;
+    double active_until = t_start + 0.6;
+    double fps = 30.0;
+    int quit = 0;
+
+    fprintf(stderr, "[ttyworld-ssh] + Player '%s' joined %s (%d online)\n",
+            st.username[0] ? st.username : "guest", sc->label, count_online_players());
+
+    while (!g_stop && !quit && ssh_channel_is_open(st.channel) && !ssh_channel_is_eof(st.channel)) {
+        /* Poll libssh events for resize/EOF without blocking */
+        (void)ssh_event_dopoll(ev, 0);
+
+        double now = mono_sec();
+        if (now - last_input > 300.0) break; /* 5-minute idle disconnect */
+        double dt = now - last_t;
+        if (dt > 0.08) dt = 0.08;
+        last_t = now;
+        if (dt > 1e-4) fps = fps * 0.85 + (1.0 / dt) * 0.15;
+
+        unsigned char kbuf[256];
+        int n = ssh_channel_read_nonblocking(st.channel, kbuf, sizeof kbuf, 0);
+        if (n < 0) break;
+        if (n > 0) {
+            last_input = now;
+            active_until = now + 0.35;
+        }
+        for (int i = 0; i < n; ++i) {
+            unsigned char c = kbuf[i];
+            if (c == 'q' || c == 'Q' || c == 3 || c == 4) { quit = 1; break; }
+            if (c == 27 && i + 2 < n && kbuf[i + 1] == '[' && kbuf[i + 2] == '<') {
+                int j = i + 3, btn = 0, mx = 0, my = 0;
+                while (j < n && kbuf[j] >= '0' && kbuf[j] <= '9') btn = btn * 10 + (kbuf[j++] - '0');
+                if (j < n && kbuf[j] == ';') ++j;
+                while (j < n && kbuf[j] >= '0' && kbuf[j] <= '9') mx = mx * 10 + (kbuf[j++] - '0');
+                if (j < n && kbuf[j] == ';') ++j;
+                while (j < n && kbuf[j] >= '0' && kbuf[j] <= '9') my = my * 10 + (kbuf[j++] - '0');
+                if (j < n && (kbuf[j] == 'M' || kbuf[j] == 'm')) {
+                    if (kbuf[j] == 'M' && (btn & 3) == 0) {
+                        if (mouse_down) {
+                            view.yaw -= (mx - last_mx) * 0.032;
+                            view.pitch -= (my - last_my) * 0.042;
+                        }
+                        mouse_down = 1; last_mx = mx; last_my = my;
+                    } else if (kbuf[j] == 'm') {
+                        mouse_down = 0;
+                    }
+                    i = j;
+                    continue;
+                }
+            }
+            if (c == 27 && i + 2 < n && kbuf[i + 1] == '[') {
+                unsigned char dir = kbuf[i + 2];
+                if (dir == 'A') { t_pu = now; i += 2; continue; }
+                if (dir == 'B') { t_pd = now; i += 2; continue; }
+                if (dir == 'C') { t_yr = now; i += 2; continue; }
+                if (dir == 'D') { t_yl = now; i += 2; continue; }
+            }
+            if (c == 'w' || c == 'W') {
+                if (now - t_w > 0.09 && now - last_w_tap < 0.30) sprinting = 1;
+                if (now - t_w > 0.09) last_w_tap = now;
+                t_w = now;
+            }
+            else if (c == 's' || c == 'S') t_s = now;
+            else if (c == 'a' || c == 'A') t_a = now;
+            else if (c == 'd' || c == 'D') t_d = now;
+            else if (c == ' ') {
+                if (!flying) {
+                    if (on_ground) { vel_y = 6.2; on_ground = 0; jumps_used = 1; }
+                    else if (jumps_used == 1) { vel_y = 5.8; jumps_used = 2; }
+                    else { flying = 1; vel_y = 0.0; jumps_used = 3; }
+                }
+                t_up = now;
+            }
+            else if (c == 'c' || c == 'C') t_dn = now;
+            else if (c == 'f' || c == 'F') { if (flying) { flying = 0; on_ground = 0; vel_y = 0.0; } }
+            else if (c == 'j' || c == 'J') t_yl = now;
+            else if (c == 'l' || c == 'L') t_yr = now;
+            else if (c == 'i' || c == 'I') t_pu = now;
+            else if (c == 'k' || c == 'K') t_pd = now;
+            else if (c == '1') preset = 0;
+            else if (c == '2') preset = 1;
+            else if (c == '3') preset = 2;
+            else if (c == '4') preset = 3;
+            else if (c == '\t' && g_scene_count > 1) {
+                /* Live scene switch! */
+                scene_idx = (scene_idx + 1) % g_scene_count;
+                sc = &g_scenes[scene_idx];
+                local_grid = sc->base_grid;
+                local_grid.vert_cache = vcache;
+                local_grid.vert_stamp = vstamp;
+                local_grid.frame_stamp = 0;
+                memset(vstamp, 0, sc->max_vi * sizeof *vstamp);
+                view = sc->spawn;
+                floor_y = view.target.y;
+                vel_x = vel_y = vel_z = 0.0;
+                flying = 0; on_ground = 1; jumps_used = 0;
+                hist.prev_width = 0;
+                sent_w = 0;
+            }
+            else if (scene_idx == 0 && ((c >= '5' && c <= '9') || c == '0')) {
+                static const double lm_pos[6][6] = {
+                    {0.0, 1.75, -42.0, 0.0, 0.16, 0.0},
+                    {23.8, 1.75, 128.0, 0.0, 0.08, 0.0},
+                    {-150.0, 1.75, -276.0, 0.0, 0.08, 0.0},
+                    {315.0, 2.2, -180.0, -1.57, 0.06, 0.0},
+                    {-174.2, 3.0, 585.0, 0.0, 0.14, 0.0},
+                    {0.0, 95.0, -180.0, 0.0, -0.38, 1.0},
+                };
+                int idx_lm = (c == '0') ? 5 : (c - '5');
+                view.target = (TtyVertex){lm_pos[idx_lm][0], lm_pos[idx_lm][1], lm_pos[idx_lm][2]};
+                view.yaw = lm_pos[idx_lm][3];
+                view.pitch = lm_pos[idx_lm][4];
+                vel_x = vel_y = vel_z = 0.0;
+                flying = (int)lm_pos[idx_lm][5];
+                on_ground = !flying;
+                jumps_used = flying ? 3 : 0;
+                hist.prev_width = 0;
+            }
+            else if (c == 'u' || c == 'U') weather_mode = (weather_mode >= 4) ? -1 : (weather_mode + 1);
+            else if (c == 'p' || c == 'P') { palette = (palette + 1) % 6; sent_w = 0; }
+            else if (c == 'm' || c == 'M') { map_open = !map_open; sent_w = 0; }
+            else if (c == 'o' || c == 'O') gi_on = !gi_on;
+            else if (c == 't' || c == 'T') { taa_on = !taa_on; hist.prev_width = 0; }
+            else if (c == 'g' || c == 'G') atmo_on = !atmo_on;
+            else if (c == 'v' || c == 'V') {
+                present_mode = present_mode == TTY_PRESENT_HYBRID_2X ? TTY_PRESENT_PURE_ASCII
+                             : present_mode == TTY_PRESENT_PURE_ASCII ? TTY_PRESENT_PIXELS_2X
+                             : TTY_PRESENT_HYBRID_2X;
+                hist.prev_width = 0;
+                sent_w = 0;
+            }
+        }
+        if (quit) break;
+
+        const double hold = 0.14;
+        int w_on = (now - t_w) < hold, s_on = (now - t_s) < hold;
+        int a_on = (now - t_a) < hold, d_on = (now - t_d) < hold;
+        int up_on = (now - t_up) < hold, dn_on = (now - t_dn) < hold;
+        int yl_on = (now - t_yl) < hold, yr_on = (now - t_yr) < hold;
+        int pu_on = (now - t_pu) < hold, pd_on = (now - t_pd) < hold;
+        if (!w_on) sprinting = 0;
+
+        view.yaw += (double)(yl_on - yr_on) * dt * 1.9;
+        view.pitch += (double)(pu_on - pd_on) * dt * 1.6;
+        if (view.pitch < -1.15) view.pitch = -1.15;
+        if (view.pitch > 1.15) view.pitch = 1.15;
+
+        double fwd = (double)(w_on - s_on), side = (double)(d_on - a_on);
+        double mag = hypot(fwd, side);
+        double max_spd = flying ? (sprinting ? 26.0 : 14.0) : (sprinting ? 9.2 : 4.8);
+        double sy = sin(view.yaw), cy = cos(view.yaw);
+        double wish_x = mag > 0.0 ? ((side * cy - fwd * sy) / mag) * max_spd : 0.0;
+        double wish_z = mag > 0.0 ? ((fwd * cy + side * sy) / mag) * max_spd : 0.0;
+        double blend = dt * (on_ground ? 18.0 : (flying ? 9.0 : 5.5));
+        if (blend > 1.0) blend = 1.0;
+        vel_x += (wish_x - vel_x) * blend;
+        vel_z += (wish_z - vel_z) * blend;
+        if (mag == 0.0 && hypot(vel_x, vel_z) < 0.02) { vel_x = 0.0; vel_z = 0.0; }
+        double dx = vel_x * dt, dz = vel_z * dt, dy = 0.0;
+        if (flying) {
+            double wish_y = (double)(up_on - dn_on) * max_spd * 0.85;
+            double yb = dt * 10.0; if (yb > 1.0) yb = 1.0;
+            vel_y += (wish_y - vel_y) * yb;
+            dy = vel_y * dt;
+        } else {
+            vel_y -= 18.5 * dt;
+            dy = vel_y * dt;
+        }
+        if (dx != 0.0 || dy != 0.0 || dz != 0.0) {
+            double prev_y = view.target.y;
+            TtyVertex np = tty_collide_player(sc->mesh, &local_grid, view.target,
+                                              (TtyVertex){dx, dy, dz}, 0.26, 1.60, flying ? 0.0 : 0.45);
+            if (np.y < floor_y) {
+                np.y = floor_y;
+                if (flying && dy < 0.0) flying = 0;
+                vel_y = 0.0; on_ground = 1; jumps_used = 0;
+            } else if (dy < 0.0 && np.y > prev_y + dy + 1e-4) {
+                if (flying) flying = 0;
+                vel_y = 0.0; on_ground = 1; jumps_used = 0;
+            } else if (!flying) {
+                if (dy > 0.0 && np.y < prev_y + dy - 1e-4) vel_y = 0.0;
+                else if (fabs(np.y - floor_y) > 1e-4) on_ground = 0;
+            }
+            view.target = np;
+            active_until = now + 0.2;
+        }
+
+        /* Publish live player position for multiplayer minimap */
+        pthread_mutex_lock(&g_player_mu);
+        g_players[slot].scene_idx = scene_idx;
+        g_players[slot].x = view.target.x;
+        g_players[slot].y = view.target.y;
+        g_players[slot].z = view.target.z;
+        pthread_mutex_unlock(&g_player_mu);
+
+        int cols = st.cols;
+        int rows = st.rows - 1;
+        if (cols < 20) cols = 20;
+        if (rows < 8) rows = 8;
+        if (cols > MAX_W) cols = MAX_W;
+        if (rows > MAX_H) rows = MAX_H;
+
+        double elapsed = now - t_start;
+        TtySkyState sky;
+        tty_sim_sky(elapsed, preset, weather_mode, &sky);
+        TtyLights lights = {.sun = sky.sun_dir, .ambient = sky.ambient, .direct = sky.direct};
+        TtyPointLight lanterns[4];
+        if (sky.lamp_scale > 0.05) {
+            double s_rad = sc->extent * 0.28;
+            if (s_rad < 0.8) s_rad = 0.8;
+            if (s_rad > 5.0) s_rad = 5.0;
+            double lp = sky.lamp_scale;
+            lanterns[0] = (TtyPointLight){{-s_rad, 0.5, -s_rad}, 4.2 * lp, {255, 172, 68}};
+            lanterns[1] = (TtyPointLight){{ s_rad, 0.5, -s_rad}, 4.2 * lp, {255, 172, 68}};
+            lanterns[2] = (TtyPointLight){{-s_rad, 0.7,  s_rad * 0.5}, 3.6 * lp, {255, 162, 62}};
+            lanterns[3] = (TtyPointLight){{ s_rad, 0.7,  s_rad * 0.5}, 3.6 * lp, {255, 162, 62}};
+            lights.lamp = (TtyVertex){0, 1.1, -0.6};
+            lights.lamp_power = 4.0 * lp;
+            lights.extra_lamps = lanterns;
+            lights.extra_lamp_count = 4;
+        }
+
+        float alt_m = (float)(view.target.y > 2.0 ? (view.target.y - 2.0) : 0.0);
+        float rdist = sc->extent > 80.0 ? (360.0f + alt_m * 9.0f) : 0.0f;
+        if (rdist > 1400.0f) rdist = 1400.0f;
+
+        TtyFrame frame = {cols, rows, 0.5, glyphs, depth, NULL};
+        TtySubBuffer sbuf = {sub_d, sub_f, sub_c};
+        TtyShapeOptions sopts = {
+            .dual_color = 1, .crease_boost = 1, .bg_color = {0, 0, 0},
+            .world_anchor = 1, .time_phase = (float)elapsed,
+            .sky_gradient = atmo_on, .sky_top = sky.sky_top, .sky_horizon = sky.sky_horizon,
+            .present_mode = present_mode,
+            .chunks = &local_grid,
+            .render_dist = rdist,
+            .lamp_glow = (float)sky.lamp_scale,
+            .weather = sky.weather,
+        };
+        tty_render_shaped(frame, sc->mesh, view, lights,
+                          (preset == 0 && lights.direct > 0.0) ? &sc->day_sun : NULL,
+                          sbuf, fg, bg, &sopts);
+
+        if (atmo_on) {
+            float ext = (float)sc->extent;
+            float s_rad_ao = ext * 0.08f > 0.25f ? (ext * 0.08f < 3.0f ? ext * 0.08f : 3.0f) : 0.25f;
+            float fg_s = ext > 80.0f ? (110.0f + alt_m * 3.0f) : ext * 0.65f;
+            float fg_e = ext > 80.0f ? (rdist * 1.05f) : ext * 4.5f;
+            TtyPostBuffer pbuf = {br, bgc, bb};
+            TtyPostOptions popts = {
+                .enable_ssao = 1, .enable_fog = 1, .enable_bloom = 1,
+                .ssao_strength = 0.52f, .ssao_radius = s_rad_ao,
+                .fog_start = fg_s, .fog_end = fg_e,
+                .sky_top = sky.sky_top, .sky_horizon = sky.sky_horizon,
+                .sky_stars = sky.stars,
+                .bloom_threshold = sky.stars ? 0.48f : 0.68f,
+                .bloom_intensity = sky.stars ? 0.80f : 0.45f,
+                .dither = 1, .palette = palette,
+                .weather = sky.weather, .weather_time = (float)elapsed, .wind = sky.wind,
+                .sky_clouds = (preset == 3 || weather_mode != 0) ? sky.clouds : 0.0f,
+                .lightning = sky.lightning,
+                .cam_yaw = (float)view.yaw, .cam_pitch = (float)view.pitch,
+                .cam_x = (float)view.target.x, .cam_y = (float)view.target.y, .cam_z = (float)view.target.z,
+                .sun_x = (float)sky.sun_dir.x, .sun_y = (float)sky.sun_dir.y, .sun_z = (float)sky.sun_dir.z,
+                .use_3d_sky = 1, .enable_gi = gi_on,
+            };
+            TtyRGB *post_bg = (present_mode != TTY_PRESENT_PURE_ASCII) ? bg : NULL;
+            tty_postprocess(frame, fg, post_bg, pbuf, &popts);
+        }
+
+        if (taa_on) {
+            int is_pure = (present_mode == TTY_PRESENT_PURE_ASCII);
+            TtyTemporalOptions topts = {
+                .hysteresis = is_pure ? 0.0f : 0.45f,
+                .color_blend = is_pure ? 0.18f : 0.40f,
+                .motion_thresh = 3.2f,
+                .enable_blur = (present_mode != TTY_PRESENT_PIXELS_2X && !is_pure),
+            };
+            tty_temporal(frame, view, fg, !is_pure ? bg : NULL, &hist, &topts);
+        }
+
+        /* Multiplayer ASCII minimap overlay (shows you as red '@' and other players as cyan '@') */
+        if (map_open && cols > MAP_W + 4 && rows > MAP_H + 3) {
+            int ox = cols - MAP_W - 2, oy = 1;
+            int pmx = (int)(((view.target.x - (sc->map_cx - sc->map_half)) / (2.0 * sc->map_half)) * (double)MAP_W);
+            int pmz = MAP_H - 1 - (int)(((view.target.z - (sc->map_cz - sc->map_half)) / (2.0 * sc->map_half)) * (double)MAP_H);
+            if (pmx < 0) pmx = 0;
+            if (pmx >= MAP_W) pmx = MAP_W - 1;
+            if (pmz < 0) pmz = 0;
+            if (pmz >= MAP_H) pmz = MAP_H - 1;
+            for (int my = -1; my <= MAP_H; ++my) {
+                for (int mx = -1; mx <= MAP_W; ++mx) {
+                    size_t idx = (size_t)(oy + my) * (size_t)cols + (size_t)(ox + mx);
+                    if (my == -1 || my == MAP_H || mx == -1 || mx == MAP_W) {
+                        glyphs[idx] = (my == -1 && mx == MAP_W / 2) ? 'N'
+                                    : ((my == -1 || my == MAP_H) ? '-' : '|');
+                        fg[idx] = (my == -1 && mx == MAP_W / 2) ? (TtyRGB){255, 212, 120} : (TtyRGB){120, 150, 195};
+                        bg[idx] = (TtyRGB){12, 16, 26};
+                    } else if (mx == pmx && my == pmz) {
+                        glyphs[idx] = '@';
+                        fg[idx] = (TtyRGB){255, 80, 96};
+                        bg[idx] = (TtyRGB){16, 22, 34};
+                    } else {
+                        size_t mi = (size_t)my * MAP_W + (size_t)mx;
+                        unsigned char lv = sc->map_lvl[mi];
+                        glyphs[idx] = sc->map_cells[mi];
+                        fg[idx] = lv == 3 ? (TtyRGB){244, 198, 120}
+                                : lv == 2 ? (TtyRGB){178, 134, 98}
+                                          : (TtyRGB){72, 118, 82};
+                        bg[idx] = (TtyRGB){12, 16, 26};
+                    }
+                }
+            }
+            /* Draw other connected players in the same scene as bright cyan '@' */
+            pthread_mutex_lock(&g_player_mu);
+            for (int pi = 0; pi < MAX_PLAYERS; ++pi) {
+                if (pi == slot || !g_players[pi].active || g_players[pi].scene_idx != scene_idx) continue;
+                int omx = (int)(((g_players[pi].x - (sc->map_cx - sc->map_half)) / (2.0 * sc->map_half)) * (double)MAP_W);
+                int omz = MAP_H - 1 - (int)(((g_players[pi].z - (sc->map_cz - sc->map_half)) / (2.0 * sc->map_half)) * (double)MAP_H);
+                if (omx >= 0 && omx < MAP_W && omz >= 0 && omz < MAP_H) {
+                    size_t oidx = (size_t)(oy + omz) * (size_t)cols + (size_t)(ox + omx);
+                    glyphs[oidx] = '@';
+                    fg[oidx] = (TtyRGB){92, 242, 255};
+                    bg[oidx] = (TtyRGB){16, 28, 44};
+                }
+            }
+            pthread_mutex_unlock(&g_player_mu);
+        }
+
+        /* Dirty-cell ANSI diff + Synchronized Output */
+        int full_redraw = (cols != sent_w || rows != sent_h);
+        char *p = put_str(out_buf, "\033[?2026h");
+        if (full_redraw) {
+            p = put_str(p, "\033[H");
+            sent_w = cols; sent_h = rows;
+        }
+        int last_fr = -1, last_fg = -1, last_fb = -1;
+        int last_br = -1, last_bg = -1, last_bb = -1;
+        int cur_x = -1, cur_y = -1;
+        for (int y = 0; y < rows; ++y) {
+            size_t row = (size_t)y * (size_t)cols;
+            for (int x = 0; x < cols; ++x) {
+                size_t idx = row + (size_t)x;
+                TtyRGB f0 = fg[idx], b0 = bg[idx];
+                char g = glyphs[idx];
+                if (!full_redraw && sent_g[idx] == g &&
+                    sent_fg[idx].r == f0.r && sent_fg[idx].g == f0.g && sent_fg[idx].b == f0.b &&
+                    sent_bg[idx].r == b0.r && sent_bg[idx].g == b0.g && sent_bg[idx].b == b0.b) {
+                    continue;
+                }
+                sent_g[idx] = g; sent_fg[idx] = f0; sent_bg[idx] = b0;
+                if (y != cur_y || x != cur_x) {
+                    *p++ = '\033'; *p++ = '[';
+                    p = put_u16(p, y + 1); *p++ = ';';
+                    p = put_u16(p, x + 1); *p++ = 'H';
+                }
+                if (f0.r != last_fr || f0.g != last_fg || f0.b != last_fb) {
+                    p = put_str(p, "\033[38;2;");
+                    p = put_u8(p, f0.r); *p++ = ';';
+                    p = put_u8(p, f0.g); *p++ = ';';
+                    p = put_u8(p, f0.b); *p++ = 'm';
+                    last_fr = f0.r; last_fg = f0.g; last_fb = f0.b;
+                }
+                if (b0.r != last_br || b0.g != last_bg || b0.b != last_bb) {
+                    p = put_str(p, "\033[48;2;");
+                    p = put_u8(p, b0.r); *p++ = ';';
+                    p = put_u8(p, b0.g); *p++ = ';';
+                    p = put_u8(p, b0.b); *p++ = 'm';
+                    last_br = b0.r; last_bg = b0.g; last_bb = b0.b;
+                }
+                if (g == TTY_GLYPH_HALF_TOP) { *p++ = '\xE2'; *p++ = '\x96'; *p++ = '\x80'; }
+                else if (g == TTY_GLYPH_HALF_BOT) { *p++ = '\xE2'; *p++ = '\x96'; *p++ = '\x84'; }
+                else { *p++ = g; }
+                cur_x = x + 1; cur_y = y;
+            }
+        }
+        size_t pos = (size_t)(p - out_buf);
+        int clk_h = (int)sky.hour;
+        int clk_m = (int)((sky.hour - (float)clk_h) * 60.0f);
+        int clk_h12 = (clk_h % 12) ? (clk_h % 12) : 12;
+        const char *ampm = clk_h >= 12 ? "PM" : "AM";
+        int online = count_online_players();
+        pos += (size_t)snprintf(
+            out_buf + pos, out_cap - pos,
+            "\033[%d;1H\033[0m\033[K\033[7m ttyworld-ssh \033[0m %s | %d online | %02d:%02d%s %s | %s | %.0ffps | %s | Tab:world 5-9/0:jump M:map O:GI V:mode Q:quit\033[?2026l",
+            rows + 1, sc->label, online, clk_h12, clk_m, ampm, weather_names[sky.weather],
+            mode_names[present_mode], fps, pal_names[palette]);
+
+        if (channel_write_all(st.channel, out_buf, pos) != 0) break;
+
+        double target_dt = (now < active_until) ? (1.0 / 60.0) : (1.0 / 8.0);
+        double spent = mono_sec() - now;
+        int wait_ms = (int)((target_dt - spent) * 1000.0);
+        if (wait_ms < 2) wait_ms = 2;
+        sleep_ms(wait_ms);
+    }
+
+    const char *exit_seq = "\033[0m\033[?1002l\033[?1006l\033[?25h\033[?1049l";
+    (void)channel_write_all(st.channel, exit_seq, strlen(exit_seq));
+
+    release_player_slot(slot);
+    fprintf(stderr, "[ttyworld-ssh] - Player '%s' left (%d online)\n",
+            st.username[0] ? st.username : "guest", count_online_players());
+
+    free(glyphs); free(depth); free(fg); free(bg);
+    free(sent_g); free(sent_fg); free(sent_bg);
+    free(sub_d); free(sub_f); free(sub_c);
+    free(br); free(bgc); free(bb);
+    free(prev_g); free(prev_d); free(prev_fg); free(prev_bg);
+    free(vcache); free(vstamp); free(out_buf);
+
+    ssh_channel_request_send_exit_status(st.channel, 0);
+    ssh_channel_send_eof(st.channel);
+    ssh_channel_close(st.channel);
+    ssh_event_free(ev);
+    ssh_channel_free(st.channel);
+    ssh_disconnect(session);
+    ssh_free(session);
+    return NULL;
+}
+
+static int ensure_host_key(const char *key_path) {
+    struct stat st;
+    if (stat(key_path, &st) == 0) return 1;
+    char cmd[512];
+    snprintf(cmd, sizeof cmd, "ssh-keygen -q -t ed25519 -N '' -f '%s'", key_path);
+    fprintf(stderr, "[ttyworld-ssh] Generating Ed25519 host key at %s...\n", key_path);
+    return system(cmd) == 0;
+}
+
+int main(int argc, char **argv) {
+    int port = 2222;
+    const char *bind_addr = "0.0.0.0";
+    const char *key_path = "ttyworld_host_ed25519_key";
+
+    for (int i = 1; i < argc; ++i) {
+        if ((!strcmp(argv[i], "--port") || !strcmp(argv[i], "-p")) && i + 1 < argc) {
+            port = atoi(argv[++i]);
+        } else if (!strcmp(argv[i], "--bind") && i + 1 < argc) {
+            bind_addr = argv[++i];
+        } else if (!strcmp(argv[i], "--key") && i + 1 < argc) {
+            key_path = argv[++i];
+        } else {
+            fprintf(stderr, "Usage: %s [--port 2222] [--bind 0.0.0.0] [--key ttyworld_host_ed25519_key]\n", argv[0]);
+            return 1;
+        }
+    }
+
+    signal(SIGINT, on_signal);
+    signal(SIGTERM, on_signal);
+    signal(SIGPIPE, SIG_IGN);
+
+    if (!ensure_host_key(key_path)) {
+        fprintf(stderr, "[ttyworld-ssh] Failed to generate host key %s\n", key_path);
+        return 1;
+    }
+
+    /* Preload all shared read-only 3D worlds ONCE in RAM */
+    if (load_shared_scene(&g_scenes[g_scene_count], "purdue", "Purdue Campus",
+                          "web/scenes/purdue_hd.obj",
+                          (TtyView){.yaw = 0.0, .pitch = 0.16, .distance = 0.0, .target = {0.0, 1.75, -42.0}})) {
+        ++g_scene_count;
+    }
+    if (load_shared_scene(&g_scenes[g_scene_count], "sponza", "Sponza Palace",
+                          "web/scenes/sponza.obj",
+                          (TtyView){.yaw = -1.57, .pitch = 0.06, .distance = 0.0, .target = {-8.5, 2.95, 0.0}})) {
+        ++g_scene_count;
+    }
+    if (load_shared_scene(&g_scenes[g_scene_count], "taj", "Taj Mahal HD",
+                          "web/scenes/taj_mahal_hd.obj",
+                          (TtyView){.yaw = 0.0, .pitch = 0.10, .distance = 0.0, .target = {0.0, 2.15, -20.0}})) {
+        ++g_scene_count;
+    }
+    if (load_shared_scene(&g_scenes[g_scene_count], "obs", "Observatory HD",
+                          "web/scenes/observatory_hd.obj",
+                          (TtyView){.yaw = 0.0, .pitch = 0.04, .distance = 0.0, .target = {0.0, 1.65, -8.0}})) {
+        ++g_scene_count;
+    }
+    if (g_scene_count == 0) {
+        fprintf(stderr, "[ttyworld-ssh] No scenes found in web/scenes/\n");
+        return 1;
+    }
+
+    if (ssh_init() != 0) {
+        fprintf(stderr, "[ttyworld-ssh] ssh_init failed\n");
+        return 1;
+    }
+
+    ssh_bind sshbind = ssh_bind_new();
+    ssh_bind_options_set(sshbind, SSH_BIND_OPTIONS_BINDADDR, bind_addr);
+    ssh_bind_options_set(sshbind, SSH_BIND_OPTIONS_BINDPORT, &port);
+    ssh_bind_options_set(sshbind, SSH_BIND_OPTIONS_HOSTKEY, key_path);
+
+    if (ssh_bind_listen(sshbind) < 0) {
+        fprintf(stderr, "[ttyworld-ssh] Listen failed on %s:%d: %s\n",
+                bind_addr, port, ssh_get_error(sshbind));
+        ssh_bind_free(sshbind);
+        ssh_finalize();
+        return 1;
+    }
+
+    fprintf(stderr, "[ttyworld-ssh] Listening on %s:%d (%d worlds loaded, up to %d concurrent players)\n",
+            bind_addr, port, g_scene_count, MAX_PLAYERS);
+    fprintf(stderr, "[ttyworld-ssh] Connect: ssh -p %d localhost  (or sponza@localhost / taj@localhost / obs@localhost)\n",
+            port);
+
+    while (!g_stop) {
+        ssh_session session = ssh_new();
+        if (!session) break;
+        if (ssh_bind_accept(sshbind, session) == SSH_ERROR) {
+            ssh_free(session);
+            if (g_stop) break;
+            continue;
+        }
+        pthread_t tid;
+        if (pthread_create(&tid, NULL, client_thread, session) == 0) {
+            pthread_detach(tid);
+        } else {
+            ssh_disconnect(session);
+            ssh_free(session);
+        }
+    }
+
+    ssh_bind_free(sshbind);
+    ssh_finalize();
+    for (int s = 0; s < g_scene_count; ++s) {
+        free(g_scenes[s].tri_indices);
+        free(g_scenes[s].vert_normals);
+        free(g_scenes[s].obj);
+    }
+    return 0;
+}
