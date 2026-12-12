@@ -52,8 +52,10 @@ web/ttyworld.wasm: web/viewer.c ttyworld.c ttyworld.h font_shapes.h ttyworld_cod
 		-Iweb/freestanding -nostdlib -Wl,--no-entry,--allow-undefined,--strip-all,-z,stack-size=262144 \
 		web/viewer.c ttyworld.c mesh.c -o $@
 
+LIBSSH_FLAGS := $(shell pkg-config --cflags --libs libssh 2>/dev/null || echo -I/usr/local/include -L/usr/local/lib -lssh)
+
 ttyworld-ssh: ttyworld_ssh.c ttyworld.o mesh.o ttyworld.h mesh.h
-	$(CC) $(CFLAGS) ttyworld_ssh.c ttyworld.o mesh.o -pthread -lssh $(LDLIBS) -o $@
+	$(CC) $(CFLAGS) ttyworld_ssh.c ttyworld.o mesh.o -pthread $(LIBSSH_FLAGS) $(LDLIBS) -o $@
 
 ssh: ttyworld-ssh
 
