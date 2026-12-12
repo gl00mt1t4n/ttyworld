@@ -79,7 +79,7 @@ let wasm, selected = 'taj_mahal_hd', request = 0, pending = 0;
 let camera, currentTime, pointer;
 let metricScene, ground;
 let floorY = 0, velX = 0, velY = 0, velZ = 0, onGround = true, jumpsUsed = 0, flying = false;
-const WALK_SPEED = 4.3, GRAVITY = 24.0, JUMP_VEL_1 = 7.2, JUMP_VEL_2 = 6.8;
+const WALK_SPEED = 2.6, GRAVITY = 22.0, JUMP_VEL_1 = 6.0, JUMP_VEL_2 = 5.6;
 const keys = new Set(), commands = new Set(['w','a','s','d',' ','Shift','ArrowLeft','ArrowRight','ArrowUp','ArrowDown']);
 
 function resetView() {
@@ -168,16 +168,24 @@ function draw(time) {
         camera.z = wasm.moved_z();
         if (ny < floorY) {
           ny = floorY;
-          if (flying && flyVert < 0) flying = false;
+          if (flying && dy < 0) {
+            flying = false;
+            status.textContent = 'Landed (gravity on)';
+          }
+          velY = 0;
+          onGround = true;
+          jumpsUsed = 0;
+        } else if (dy < 0 && ny > prevY + dy + 1e-4) {
+          /* Touched down onto any solid mesh floor/roof/balcony -> land & restore gravity. */
+          if (flying) {
+            flying = false;
+            status.textContent = 'Landed (gravity on)';
+          }
           velY = 0;
           onGround = true;
           jumpsUsed = 0;
         } else if (!flying) {
-          if (dy < 0 && ny > prevY + dy + 1e-4) {
-            velY = 0;
-            onGround = true;
-            jumpsUsed = 0;
-          } else if (dy > 0 && ny < prevY + dy - 1e-4) {
+          if (dy > 0 && ny < prevY + dy - 1e-4) {
             velY = 0;
           } else if (Math.abs(ny - floorY) > 1e-4) {
             onGround = false;

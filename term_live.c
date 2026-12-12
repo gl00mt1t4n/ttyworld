@@ -152,8 +152,8 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
     fputs("\033[?1049h\033[?25l\033[?1002h\033[?1006h\033[>11u\033[2J", stdout);
     fflush(stdout);
 
-    /* Universal Minecraft-style human walking speed (4.3 m/s) across all scenes. */
-    const double walk_speed = 4.3;
+    /* Universal natural human walking speed (2.6 m/s) across all scenes. */
+    const double walk_speed = 2.6;
     TtyView view;
     if (is_hd_obs == 2) {
         view = (TtyView){.yaw = -1.57, .pitch = 0.06, .distance = 0.0, .target = {-8.5, 1.65, 0.0}};
@@ -356,11 +356,11 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
         /* Jump -> Double Jump -> Triple Jump = Flight (identical to browser). */
         if (is_up && !prev_space && !flying) {
             if (on_ground) {
-                vel_y = 7.2;
+                vel_y = 6.0;
                 on_ground = 0;
                 jumps_used = 1;
             } else if (jumps_used == 1) {
-                vel_y = 6.8;
+                vel_y = 5.6;
                 jumps_used = 2;
             } else {
                 flying = 1;
@@ -405,7 +405,7 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
             vel_y += (wish_y - vel_y) * vblend;
             dy = vel_y * dt;
         } else {
-            vel_y -= 24.0 * dt;
+            vel_y -= 22.0 * dt;
             dy = vel_y * dt;
         }
         if (dx != 0.0 || dy != 0.0 || dz != 0.0) {
@@ -414,16 +414,18 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
             TtyVertex next_p = tty_collide_move_chunks(mesh, &chunk_grid, view.target, delta, 0.26, flying ? 0.0 : 0.24);
             if (next_p.y < floor_y) {
                 next_p.y = floor_y;
-                if (flying && fly_vert < 0.0) flying = 0;
+                if (flying && dy < 0.0) flying = 0;
+                vel_y = 0.0;
+                on_ground = 1;
+                jumps_used = 0;
+            } else if (dy < 0.0 && next_p.y > prev_y + dy + 1e-4) {
+                /* Touched down onto any solid mesh floor/roof/balcony -> land & restore gravity. */
+                if (flying) flying = 0;
                 vel_y = 0.0;
                 on_ground = 1;
                 jumps_used = 0;
             } else if (!flying) {
-                if (dy < 0.0 && next_p.y > prev_y + dy + 1e-4) {
-                    vel_y = 0.0;
-                    on_ground = 1;
-                    jumps_used = 0;
-                } else if (dy > 0.0 && next_p.y < prev_y + dy - 1e-4) {
+                if (dy > 0.0 && next_p.y < prev_y + dy - 1e-4) {
                     vel_y = 0.0;
                 } else if (fabs(next_p.y - floor_y) > 1e-4) {
                     on_ground = 0;
