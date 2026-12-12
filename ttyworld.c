@@ -841,11 +841,14 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
                             const char *alpha = mat_alphabets[mat];
                             int len = mat_lengths[mat];
                             int gi;
+                            double dist = 1.0 / d;
                             if (mat == TTY_MAT_WATER) {
                                 gi = (int)((h + (unsigned)water_step) % (unsigned)len);
                             } else {
                                 int base_i = (int)(clamp01(lum) * (float)(len - 1) + 0.5f);
-                                int jitter = (int)(h % 3u) - 1;
+                                /* Fade out world-hash jitter at far distances so distant
+                                   foliage/stone reads smoothly instead of aliasing. */
+                                int jitter = (dist < 10.0) ? ((int)(h % 3u) - 1) : 0;
                                 gi = base_i + jitter;
                                 if (gi < 0) gi = 0;
                                 if (gi >= len) gi = len - 1;

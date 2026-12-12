@@ -62,7 +62,7 @@ function loadMesh(wasm, bytes, builtIn) {
   if (line) throw new Error(`Invalid or unsupported OBJ at line ${line}`);
 }
 
-let wasm, selected = 'taj_mahal', request = 0, pending = 0;
+let wasm, selected = 'taj_mahal_hd', request = 0, pending = 0;
 let camera, currentTime, pointer;
 let metricScene, ground;
 const keys = new Set(), commands = new Set(['w','a','s','d','ArrowLeft','ArrowRight','ArrowUp','ArrowDown']);
@@ -70,8 +70,10 @@ const keys = new Set(), commands = new Set(['w','a','s','d','ArrowLeft','ArrowRi
 function resetView() {
   if (metricScene) {
     camera = {...metricScene.spawn};
-  } else if (selected === 'observatory') {
+  } else if (selected === 'observatory' || selected === 'observatory_hd') {
     camera = {yaw: 0, pitch: .04, distance: 0, x: 0, y: 1.65, z: -8};
+  } else if (selected === 'taj_mahal_hd') {
+    camera = {yaw: -.28, pitch: -.08, distance: 4.1, x: 0, y: .15, z: -.4};
   } else if (selected === 'taj_mahal') {
     camera = {yaw: -.34, pitch: -.11, distance: 1.95, x: 0, y: 0, z: 0};
   } else {
@@ -237,13 +239,13 @@ async function choose(name, localFile) {
     const bytes = new Uint8Array(await source.arrayBuffer());
     if (id !== request) return;
     const fetched = probe && now();
-    const worldCoordinates = !localFile && (nextMetricScene !== undefined || name === 'observatory' || name === 'taj_mahal');
+    const worldCoordinates = !localFile && (nextMetricScene !== undefined || name === 'observatory' || name === 'observatory_hd' || name === 'taj_mahal' || name === 'taj_mahal_hd');
     loadMesh(wasm, bytes, worldCoordinates);
     const parsed = probe && now();
     floor = name === 'observatory' ? observatoryFloor(wasm) : null;
     selected = name;
     metricScene = nextMetricScene;
-    ground = metricScene?.ground ?? (name === 'observatory' ? observatoryGround : null);
+    ground = metricScene?.ground ?? ((name === 'observatory' || name === 'observatory_hd') ? observatoryGround : null);
     keys.clear();
     currentTime = undefined;
     if (probe) probe.asset = {
@@ -362,7 +364,7 @@ try {
     });
     el.addEventListener('lostpointercapture', () => { pointer = undefined; });
   }
-  const initial = new URLSearchParams(location.search).get('scene') === 'purdue' ? 'purdue' : 'taj_mahal';
+  const initial = new URLSearchParams(location.search).get('scene') || 'taj_mahal_hd';
   await choose(probe?.scene ?? initial);
   if (!probe && selected === 'purdue') (renderMode === 'shaped' ? canvas : view).focus({preventScroll: true});
   if (probe) probe.draw = pose => {
