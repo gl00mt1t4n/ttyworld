@@ -17,6 +17,7 @@ const styleMixSlider = document.querySelector('#styleMix');
 const atmoCheck = document.querySelector('#atmo');
 const anchorCheck = document.querySelector('#anchor');
 const taaCheck = document.querySelector('#taa');
+const halfBlockCheck = document.querySelector('#halfBlock');
 const file = document.querySelector('#file');
 const status = document.querySelector('#status');
 const keysHelp = document.querySelector('#keys');
@@ -29,6 +30,7 @@ let taaEnabled = taaCheck ? taaCheck.checked : true;
 let useNeural = Number(codecSelect?.value) || 0;
 let stylePos = Number(styleSlider?.value) || 0;
 let styleMix = Number(styleMixSlider?.value) || 0;
+let halfBlockEnabled = halfBlockCheck ? halfBlockCheck.checked : false;
 let floor;
 
 const probe = globalThis.ttyworldProbe;
@@ -126,7 +128,8 @@ function draw(time) {
     wasm.render_shaped(cols, rows, cellW / cellH, yaw, pitch, distance, x, y, z,
                        timePreset, Number(atmoEnabled), 1, 1,
                        Number(anchorEnabled), (time || performance.now()) * 0.001,
-                       Number(taaEnabled), useNeural, stylePos, styleMix);
+                       Number(taaEnabled), useNeural, stylePos, styleMix,
+                       Number(halfBlockEnabled));
     const buf = wasm.memory.buffer;
     const count = cols * rows;
     const glyphs = new Uint8Array(buf, wasm.glyphs_ptr(), count);
@@ -162,26 +165,35 @@ function draw(time) {
         c = end;
       }
     }
-    /* Pass 2: horizontal run-batched monospace foreground strings. */
+    /* Pass 2: horizontal run-batched monospace foreground strings (+ exact half-blocks). */
+    const halfH = cellH * 0.5;
     for (let r = 0, rowOff = 0; r < rows; r++, rowOff += cols) {
-      const py = oy + r * cellH + midY;
+      const topY = oy + r * cellH;
+      const py = topY + midY;
       let c = 0;
       while (c < cols) {
-        if (glyphs[rowOff + c] === 32) { c++; continue; }
+        const g0 = glyphs[rowOff + c];
+        if (g0 === 32) { c++; continue; }
         const j = (rowOff + c) * 3;
         const fr = fg[j], fgc = fg[j + 1], fb = fg[j + 2];
-        let run = String.fromCharCode(glyphs[rowOff + c]);
+        const style = `rgb(${fr},${fgc},${fb})`;
+        if (style !== lastStyle) { ctx.fillStyle = style; lastStyle = style; }
+        if (g0 === 1 || g0 === 2) {
+          /* Pixel-exact upper/lower half-block edge */
+          ctx.fillRect(ox + c * cellW, g0 === 1 ? topY : topY + halfH, cellW + 0.5, halfH + 0.5);
+          c++;
+          continue;
+        }
+        let run = String.fromCharCode(g0);
         let end = c + 1;
         while (end < cols) {
           const g = glyphs[rowOff + end];
-          if (g === 32) break;
+          if (g === 32 || g === 1 || g === 2) break;
           const k = (rowOff + end) * 3;
           if (fg[k] !== fr || fg[k + 1] !== fgc || fg[k + 2] !== fb) break;
           run += String.fromCharCode(g);
           end++;
         }
-        const style = `rgb(${fr},${fgc},${fb})`;
-        if (style !== lastStyle) { ctx.fillStyle = style; lastStyle = style; }
         ctx.fillText(run, ox + c * cellW, py);
         c = end;
       }
@@ -292,6 +304,10 @@ try {
   });
   taaCheck?.addEventListener('change', () => {
     taaEnabled = taaCheck.checked;
+    redraw();
+  });
+  halfBlockCheck?.addEventListener('change', () => {
+    halfBlockEnabled = halfBlockCheck.checked;
     redraw();
   });
   codecSelect?.addEventListener('change', () => {

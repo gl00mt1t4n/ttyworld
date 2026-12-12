@@ -366,6 +366,59 @@ def emit_header(entries: list[dict], font_path: str, out_path: Path) -> None:
         lines.append(f"    {chunk},")
     lines.append("};")
     lines.append("")
+
+    # 256-entry O(1) lookup table mapping every 8-bit 2x4 occupancy mask
+    # (bit k = sub-cell k is occupied, k = sy*2 + sx) to a clean geometric ASCII
+    # stroke + polarity flag (bit 7 of polar = 1 if inverted FG/BG fits better).
+    edge_vocab = [e for e in entries if chr(e["code"]) in "/\\|_-=+*#%@:;.,'`^v<>[](){}~\""]
+    lut_chars = [32] * 256
+    lut_invert = [0] * 256
+    for mask in range(1, 255):
+        target = [1.0 if (mask & (1 << k)) else 0.0 for k in range(8)]
+        t_sum = sum(target)
+        best_err = 1e30
+        best_code = ord(".")
+        best_inv = 0
+        for e in edge_vocab:
+            w = e["w"]
+            sw = e["sum_w"]
+            sw2 = e["sum_w2"]
+            if sw2 < 1e-5:
+                continue
+            # Normal polarity: ink on occupied bits (bg=0, fg=1 -> err = sum((w_k - t_k)^2))
+            s_wt = sum(w[k] * target[k] for k in range(8))
+            # Scale w to [0, 1] by its own peak so thin strokes (/ \ | _) compete fairly
+            wmax = max(w)
+            inv_wm = (1.0 / wmax) if wmax > 1e-5 else 1.0
+            wn = [v * inv_wm for v in w]
+            err_norm = sum((wn[k] - target[k]) ** 2 for k in range(8))
+            # Inverted polarity: ink on empty bits (bg=1, fg=0 -> err = sum(((1 - wn_k) - t_k)^2))
+            err_inv = sum(((1.0 - wn[k]) - target[k]) ** 2 for k in range(8))
+            # Prefer normal polarity unless inverted is meaningfully cleaner (for 5..7/8 full cells)
+            if t_sum >= 5 and err_inv + 0.15 < err_norm:
+                err, inv = err_inv, 1
+            else:
+                err, inv = err_norm, 0
+            if err < best_err:
+                best_err = err
+                best_code = e["code"]
+                best_inv = inv
+        lut_chars[mask] = best_code
+        lut_invert[mask] = best_inv
+    lut_chars[255] = ord("#")
+
+    lines.append("static const char tty_edge_lut[256] = {")
+    for row in range(0, 256, 16):
+        chunk = ", ".join(f"{c}" for c in lut_chars[row : row + 16])
+        lines.append(f"    {chunk},")
+    lines.append("};")
+    lines.append("")
+    lines.append("static const unsigned char tty_edge_lut_inv[256] = {")
+    for row in range(0, 256, 32):
+        chunk = ", ".join(f"{c}" for c in lut_invert[row : row + 32])
+        lines.append(f"    {chunk},")
+    lines.append("};")
+    lines.append("")
     lines.append("#endif")
     lines.append("")
 

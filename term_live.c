@@ -68,7 +68,7 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent) {
     TtyRGB *prev_fg = malloc(MAX_CELLS * sizeof *prev_fg);
     TtyRGB *prev_bg = malloc(MAX_CELLS * sizeof *prev_bg);
     double *shadow_d = malloc(128 * 128 * sizeof *shadow_d);
-    size_t out_cap = (size_t)MAX_CELLS * 48 + 4096;
+    size_t out_cap = (size_t)MAX_CELLS * 52 + 4096;
     char *out_buf = malloc(out_cap);
 
     if (!glyphs || !depth || !fg || !bg || !sub_d || !sub_f || !sub_c ||
@@ -95,28 +95,34 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent) {
 
     signal(SIGINT, on_sig);
     signal(SIGTERM, on_sig);
-    fputs("\033[?1049h\033[?25l\033[2J", stdout);
+    /* Alternate screen + hide cursor + enable SGR mouse drag tracking. */
+    fputs("\033[?1049h\033[?25l\033[?1002h\033[?1006h\033[2J", stdout);
     fflush(stdout);
 
-    /* Start in Walk mode (distance == 0) standing in front of the model. */
     int walk_mode = 1;
-    double step_size = model_extent * 0.08;
-    if (step_size < 0.08) step_size = 0.08;
+    double walk_speed = model_extent * 1.1;
+    if (walk_speed < 1.2) walk_speed = 1.2;
     TtyView view = {
         .yaw = 0.0,
         .pitch = 0.06,
         .distance = 0.0,
         .target = {0.0, model_extent * 0.05, -model_extent * 1.45},
     };
-    int preset = 0;      /* 0: Day, 1: Sunset, 2: Night */
-    int style_mode = 0;  /* 0: Neutral, 1: Blueprint, 2: Painterly, 3: Cyberpunk, 4: Roguelike */
+    int preset = 0;
+    int style_mode = 0;
     int use_neural = 0;
     int taa_on = 1;
     int atmo_on = 1;
+    int half_block = 0;
     int auto_orbit = 0;
     int shadow_dirty = 1;
     TtySunPass cached_sun;
     memset(&cached_sun, 0, sizeof cached_sun);
+
+    /* Smooth key-hold timestamps (eliminates OS key-repeat stutter). */
+    double t_w = -1, t_s = -1, t_a = -1, t_d = -1, t_up = -1, t_dn = -1;
+    double t_yl = -1, t_yr = -1, t_pu = -1, t_pd = -1;
+    int mouse_down = 0, last_mx = 0, last_my = 0;
 
     TtyTemporalHistory hist = {
         .prev_glyphs = prev_g, .prev_depth = prev_d,
@@ -133,24 +139,48 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent) {
     while (!stop_live) {
         double now = mono_sec();
         double dt = now - last_t;
-        if (dt > 0.1) dt = 0.1;
+        if (dt > 0.08) dt = 0.08;
         last_t = now;
         if (dt > 1e-4) fps = fps * 0.85 + (1.0 / dt) * 0.15;
 
         if (is_tty) {
-            unsigned char kbuf[64];
+            unsigned char kbuf[256];
             ssize_t n = read(STDIN_FILENO, kbuf, sizeof kbuf);
             for (ssize_t i = 0; i < n; ++i) {
                 unsigned char c = kbuf[i];
                 if (c == 'q' || c == 'Q' || c == 3) { stop_live = 1; break; }
+                if (c == 27 && i + 2 < n && kbuf[i + 1] == '[' && kbuf[i + 2] == '<') {
+                    /* Parse SGR mouse event: ESC [ < btn ; x ; y (M|m) */
+                    ssize_t j = i + 3;
+                    int btn = 0, mx = 0, my = 0;
+                    while (j < n && kbuf[j] >= '0' && kbuf[j] <= '9') btn = btn * 10 + (kbuf[j++] - '0');
+                    if (j < n && kbuf[j] == ';') ++j;
+                    while (j < n && kbuf[j] >= '0' && kbuf[j] <= '9') mx = mx * 10 + (kbuf[j++] - '0');
+                    if (j < n && kbuf[j] == ';') ++j;
+                    while (j < n && kbuf[j] >= '0' && kbuf[j] <= '9') my = my * 10 + (kbuf[j++] - '0');
+                    if (j < n && (kbuf[j] == 'M' || kbuf[j] == 'm')) {
+                        if (kbuf[j] == 'M' && (btn & 3) == 0) {
+                            if (mouse_down) {
+                                view.yaw -= (mx - last_mx) * 0.032;
+                                view.pitch += (my - last_my) * 0.042;
+                            }
+                            mouse_down = 1;
+                            last_mx = mx;
+                            last_my = my;
+                        } else if (kbuf[j] == 'm') {
+                            mouse_down = 0;
+                        }
+                        i = j;
+                        continue;
+                    }
+                }
                 if (c == 27 && i + 2 < n && kbuf[i + 1] == '[') {
                     unsigned char arrow = kbuf[i + 2];
                     i += 2;
-                    auto_orbit = 0;
-                    if (arrow == 'D') view.yaw += 0.07;
-                    else if (arrow == 'C') view.yaw -= 0.07;
-                    else if (arrow == 'A') view.pitch += 0.05;
-                    else if (arrow == 'B') view.pitch -= 0.05;
+                    if (arrow == 'D') t_yl = now;
+                    else if (arrow == 'C') t_yr = now;
+                    else if (arrow == 'A') t_pu = now;
+                    else if (arrow == 'B') t_pd = now;
                 } else if (c == 27) {
                     stop_live = 1; break;
                 } else if (c == '\t') {
@@ -168,32 +198,55 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent) {
                         view.pitch = -0.15;
                     }
                     hist.prev_width = 0;
-                } else if (walk_mode) {
-                    double sy = sin(view.yaw), cy = cos(view.yaw);
-                    if (c == 'w' || c == 'W') { view.target.x -= sy * step_size; view.target.z += cy * step_size; }
-                    else if (c == 's' || c == 'S') { view.target.x += sy * step_size; view.target.z -= cy * step_size; }
-                    else if (c == 'd' || c == 'D') { view.target.x += cy * step_size; view.target.z += sy * step_size; }
-                    else if (c == 'a' || c == 'A') { view.target.x -= cy * step_size; view.target.z -= sy * step_size; }
-                    else if (c == 'e' || c == 'E' || c == 'r' || c == 'R') { view.target.y += step_size * 0.7; }
-                    else if (c == 'c' || c == 'C' || c == 'f' || c == 'F') { view.target.y -= step_size * 0.7; }
-                } else {
-                    if (c == 'a' || c == 'A') { auto_orbit = 0; view.yaw += 0.07; }
-                    else if (c == 'd' || c == 'D') { auto_orbit = 0; view.yaw -= 0.07; }
-                    else if (c == 'w' || c == 'W') { view.distance *= 0.92; if (view.distance < 0.5) view.distance = 0.5; }
-                    else if (c == 's' || c == 'S') { view.distance *= 1.09; if (view.distance > 120.0) view.distance = 120.0; }
-                }
-                if (c == ' ') { auto_orbit = !auto_orbit; }
+                } else if (c == 'w' || c == 'W') t_w = now;
+                else if (c == 's' || c == 'S') t_s = now;
+                else if (c == 'a' || c == 'A') t_a = now;
+                else if (c == 'd' || c == 'D') t_d = now;
+                else if (c == 'e' || c == 'E' || c == 'r' || c == 'R') t_up = now;
+                else if (c == 'c' || c == 'C' || c == 'f' || c == 'F') t_dn = now;
+                else if (c == 'j' || c == 'J') t_yl = now;
+                else if (c == 'l' || c == 'L') t_yr = now;
+                else if (c == 'i' || c == 'I') t_pu = now;
+                else if (c == 'k' || c == 'K') t_pd = now;
+                else if (c == ' ') auto_orbit = !auto_orbit;
                 else if (c == '1') { preset = 0; shadow_dirty = 1; }
                 else if (c == '2') { preset = 1; shadow_dirty = 1; }
                 else if (c == '3') { preset = 2; shadow_dirty = 1; }
-                else if (c == 'x' || c == 'X') { style_mode = (style_mode + 1) % 5; }
-                else if (c == 'n' || c == 'N') { use_neural = !use_neural; }
+                else if (c == 'x' || c == 'X') style_mode = (style_mode + 1) % 5;
+                else if (c == 'n' || c == 'N') use_neural = !use_neural;
                 else if (c == 't' || c == 'T') { taa_on = !taa_on; hist.prev_width = 0; }
-                else if (c == 'g' || c == 'G') { atmo_on = !atmo_on; }
+                else if (c == 'b' || c == 'B') half_block = !half_block;
+                else if (c == 'g' || c == 'G') atmo_on = !atmo_on;
             }
         }
         if (stop_live) break;
-        if (auto_orbit && !walk_mode) view.yaw += 0.25 * dt;
+
+        /* Apply constant-speed motion for any key held within 140ms. */
+        const double hold = 0.14;
+        double look_spd = 1.6 * dt;
+        if (now - t_yl < hold) view.yaw += look_spd;
+        if (now - t_yr < hold) view.yaw -= look_spd;
+        if (now - t_pu < hold) view.pitch += look_spd * 0.8;
+        if (now - t_pd < hold) view.pitch -= look_spd * 0.8;
+
+        if (walk_mode) {
+            double fwd = ((now - t_w < hold) ? 1.0 : 0.0) - ((now - t_s < hold) ? 1.0 : 0.0);
+            double strafe = ((now - t_d < hold) ? 1.0 : 0.0) - ((now - t_a < hold) ? 1.0 : 0.0);
+            double vert = ((now - t_up < hold) ? 1.0 : 0.0) - ((now - t_dn < hold) ? 1.0 : 0.0);
+            double mag = sqrt(fwd * fwd + strafe * strafe);
+            if (mag > 1.0) { fwd /= mag; strafe /= mag; }
+            double sy = sin(view.yaw), cy = cos(view.yaw);
+            double step = walk_speed * dt;
+            view.target.x += (-sy * fwd + cy * strafe) * step;
+            view.target.z += (cy * fwd + sy * strafe) * step;
+            view.target.y += vert * step * 0.8;
+        } else {
+            if (now - t_a < hold) view.yaw += look_spd;
+            if (now - t_d < hold) view.yaw -= look_spd;
+            if (now - t_w < hold) { view.distance *= (1.0 - 1.5 * dt); if (view.distance < 0.5) view.distance = 0.5; }
+            if (now - t_s < hold) { view.distance *= (1.0 + 1.5 * dt); if (view.distance > 120.0) view.distance = 120.0; }
+            if (auto_orbit) view.yaw += 0.25 * dt;
+        }
         if (view.pitch < -1.35) view.pitch = -1.35;
         if (view.pitch > 1.35) view.pitch = 1.35;
 
@@ -234,6 +287,7 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent) {
             .use_neural = use_neural,
             .style_strength = style_mode > 0 ? 0.85f : 0.0f,
             .sky_gradient = atmo_on, .sky_top = sky_top, .sky_horizon = sky_hor,
+            .half_block = half_block,
         };
         if (style_mode > 0) tty_style_weights_from_slider((float)(style_mode - 1), sopts.style_weights);
 
@@ -286,23 +340,30 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent) {
                     p = put_u8(p, b0.b); *p++ = 'm';
                     last_br = b0.r; last_bg = b0.g; last_bb = b0.b;
                 }
-                *p++ = glyphs[idx];
+                char g = glyphs[idx];
+                if (g == TTY_GLYPH_HALF_TOP) {
+                    *p++ = '\xE2'; *p++ = '\x96'; *p++ = '\x80';
+                } else if (g == TTY_GLYPH_HALF_BOT) {
+                    *p++ = '\xE2'; *p++ = '\x96'; *p++ = '\x84';
+                } else {
+                    *p++ = g;
+                }
             }
             if (y + 1 < rows) *p++ = '\n';
         }
         size_t pos = (size_t)(p - out_buf);
         pos += (size_t)snprintf(
             out_buf + pos, out_cap - pos,
-            "\033[0m\n\033[K\033[7m ttyworld \033[0m %s | %s | %dx%d %.0ffps | %s | %s | WASD:move E/C:up/dn Arrows:look Tab:walk/orbit 1-3:time X:style Q:quit",
-            label, walk_mode ? "WALK" : "ORBIT", cols, rows, fps,
-            preset_names[preset], style_names[style_mode]);
+            "\033[0m\n\033[K\033[7m ttyworld \033[0m %s | %s | %.0ffps | %s | %s | HB:%s | WASD:move E/C:up/dn Mouse/IJKL/Arrows:look Tab:mode B:halfblk X:style Q:quit",
+            label, walk_mode ? "WALK" : "ORBIT", fps,
+            preset_names[preset], style_names[style_mode], half_block ? "On" : "Off");
 
         ssize_t written = write(STDOUT_FILENO, out_buf, pos);
         (void)written;
         sleep_ms(12);
     }
 
-    fputs("\033[0m\033[?25h\033[?1049l", stdout);
+    fputs("\033[0m\033[?1002l\033[?1006l\033[?25h\033[?1049l", stdout);
     fflush(stdout);
     if (is_tty) tcsetattr(STDIN_FILENO, TCSANOW, &orig_term);
 

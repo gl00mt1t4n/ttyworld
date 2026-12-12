@@ -122,7 +122,8 @@ EXPORT(render_shaped) void render_shaped(int cols, int rows, double aspect,
                                          int dual_color, int crease_boost,
                                          int world_anchor, double time_phase,
                                          int taa_enabled, int use_neural,
-                                         double style_slider, double style_strength) {
+                                         double style_slider, double style_strength,
+                                         int half_block) {
     if (cols <= 0 || rows <= 0 || cols > out_cells / rows || !(aspect > 0)) return;
     if (cols * TTY_SUB_X > cells / (rows * TTY_SUB_Y)) return;
     TtyMesh mesh = current();
@@ -180,6 +181,7 @@ EXPORT(render_shaped) void render_shaped(int cols, int rows, double aspect,
         .sky_gradient = atmo,
         .sky_top = sky_top,
         .sky_horizon = sky_horizon,
+        .half_block = half_block,
     };
     if (has_preset && style_strength <= 0.0) {
         for (int k = 0; k < 4; ++k) opts.style_weights[k] = active_preset.style_weights[k];

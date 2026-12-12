@@ -62,6 +62,8 @@ void tty_light(TtyFrame frame, TtyMesh mesh, TtyView view,
 /* Supersampled 2x4 sub-cell shape matching and joint FG/BG color (PR-7). */
 #define TTY_SUB_X 2
 #define TTY_SUB_Y 4
+#define TTY_GLYPH_HALF_TOP 1 /* Upper half block '▀' (U+2580) when half_block == 1 */
+#define TTY_GLYPH_HALF_BOT 2 /* Lower half block '▄' (U+2584) when half_block == 1 */
 
 typedef struct {
     double *depth;   /* Caller-owned (width*2) * (height*4) cells. */
@@ -81,6 +83,7 @@ typedef struct {
     int sky_gradient; /* 1: blend empty sub-samples against vertical sky gradient. */
     TtyRGB sky_top;   /* Sky color at top of frame (used when sky_gradient == 1). */
     TtyRGB sky_horizon; /* Sky color at bottom/horizon (used when sky_gradient == 1). */
+    int half_block;   /* 1: emit TTY_GLYPH_HALF_TOP/BOT ('▀'/'▄') on horizontal edges. */
 } TtyShapeOptions;
 
 /* Deterministic triplanar world-space hash with distance-based power-of-2 LOD. */

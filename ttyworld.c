@@ -320,10 +320,12 @@ void tty_solve_shapes(TtyFrame frame, TtySubBuffer sub,
             double sd[8];
             unsigned sf[8];
             int occ = 0;
+            unsigned occ_mask = 0u;
             double max_depth = 0.0;
             unsigned best_face = 0;
 
             float sum_r = 0.0f, sum_g = 0.0f, sum_b = 0.0f, sum_l = 0.0f, sum_l2 = 0.0f;
+            float occ_r = 0.0f, occ_g = 0.0f, occ_b = 0.0f;
             float min_r = 1.0f, max_r = 0.0f;
             float min_g = 1.0f, max_g = 0.0f;
             float min_b = 1.0f, max_b = 0.0f;
@@ -340,6 +342,7 @@ void tty_solve_shapes(TtyFrame frame, TtySubBuffer sub,
                     float r, g, b;
                     if (d > 0.0) {
                         ++occ;
+                        occ_mask |= (1u << k);
                         if (d > max_depth) {
                             max_depth = d;
                             best_face = sf[k];
@@ -348,6 +351,9 @@ void tty_solve_shapes(TtyFrame frame, TtySubBuffer sub,
                         r = c.r * (1.0f / 255.0f);
                         g = c.g * (1.0f / 255.0f);
                         b = c.b * (1.0f / 255.0f);
+                        occ_r += r;
+                        occ_g += g;
+                        occ_b += b;
                     } else {
                         r = r_bg_r;
                         g = r_bg_g;
@@ -471,6 +477,51 @@ void tty_solve_shapes(TtyFrame frame, TtySubBuffer sub,
                 if (fg_rgb) fg_rgb[idx] = to_rgb(mr, mg, mb);
                 if (bg_rgb) {
                     bg_rgb[idx] = dual ? to_rgb(mr * bg_scale, mg * bg_scale, mb * bg_scale) : row_bg;
+                }
+                continue;
+            }
+
+            /* Fast O(1) Silhouette Path: 256-entry geometric edge LUT + coverage AA
+               (+ optional Half-Block '▀'/'▄' horizontal edge mode). */
+            if (occ < 8 && !(opts && opts->use_neural)) {
+                const float inv_occ = 1.0f / (float)occ;
+                const float or_c = occ_r * inv_occ;
+                const float og_c = occ_g * inv_occ;
+                const float ob_c = occ_b * inv_occ;
+
+                /* Coverage-weighted AA: softly blends grazed 1/8..3/8 cells toward sky. */
+                const float cov = 0.68f + 0.32f * ((float)occ * 0.125f);
+                const float sr_aa = r_bg_r + (or_c - r_bg_r) * cov;
+                const float sg_aa = r_bg_g + (og_c - r_bg_g) * cov;
+                const float sb_aa = r_bg_b + (ob_c - r_bg_b) * cov;
+
+                if (opts && opts->half_block) {
+                    int top_occ = (int)((occ_mask & 1u) != 0) + (int)((occ_mask & 2u) != 0)
+                                + (int)((occ_mask & 4u) != 0) + (int)((occ_mask & 8u) != 0);
+                    int bot_occ = occ - top_occ;
+                    if (top_occ >= 3 && bot_occ <= 1) {
+                        if (frame.glyphs) frame.glyphs[idx] = TTY_GLYPH_HALF_TOP;
+                        if (fg_rgb) fg_rgb[idx] = to_rgb(sr_aa, sg_aa, sb_aa);
+                        if (bg_rgb) bg_rgb[idx] = row_bg;
+                        continue;
+                    }
+                    if (bot_occ >= 3 && top_occ <= 1) {
+                        if (frame.glyphs) frame.glyphs[idx] = TTY_GLYPH_HALF_BOT;
+                        if (fg_rgb) fg_rgb[idx] = to_rgb(sr_aa, sg_aa, sb_aa);
+                        if (bg_rgb) bg_rgb[idx] = row_bg;
+                        continue;
+                    }
+                }
+
+                char g_lut = tty_edge_lut[occ_mask];
+                int inv = (dual && tty_edge_lut_inv[occ_mask]);
+                if (frame.glyphs) frame.glyphs[idx] = g_lut;
+                if (inv) {
+                    if (fg_rgb) fg_rgb[idx] = row_bg;
+                    if (bg_rgb) bg_rgb[idx] = to_rgb(sr_aa, sg_aa, sb_aa);
+                } else {
+                    if (fg_rgb) fg_rgb[idx] = to_rgb(sr_aa, sg_aa, sb_aa);
+                    if (bg_rgb) bg_rgb[idx] = row_bg;
                 }
                 continue;
             }
@@ -667,6 +718,35 @@ void tty_solve_shapes(TtyFrame frame, TtySubBuffer sub,
             if (frame.glyphs) frame.glyphs[idx] = (char)(TTY_FONT_FIRST_CHAR + best_g);
             if (fg_rgb) fg_rgb[idx] = to_rgb(best_fr, best_fg, best_fb);
             if (bg_rgb) bg_rgb[idx] = dual ? to_rgb(best_br, best_bg, best_bb) : row_bg;
+        }
+    }
+
+    /* 3x3 Line-Smoothing Cleanup Pass: lock continuous diagonal/axial strokes. */
+    if (frame.glyphs && frame.depth && width >= 3 && height >= 3) {
+        for (int cy = 1; cy < height - 1; ++cy) {
+            for (int cx = 1; cx < width - 1; ++cx) {
+                size_t idx = (size_t)cy * (size_t)width + (size_t)cx;
+                if (frame.depth[idx] <= 0.0) continue;
+                char g = frame.glyphs[idx];
+                if (g == TTY_GLYPH_HALF_TOP || g == TTY_GLYPH_HALF_BOT) continue;
+                /* Only smooth cells bordering empty sky or another stroke. */
+                int near_sky = (frame.depth[idx - 1] <= 0.0 || frame.depth[idx + 1] <= 0.0 ||
+                                frame.depth[idx - (size_t)width] <= 0.0 ||
+                                frame.depth[idx + (size_t)width] <= 0.0);
+                if (!near_sky) continue;
+                char ur = frame.glyphs[(size_t)(cy - 1) * (size_t)width + (size_t)(cx + 1)];
+                char dl = frame.glyphs[(size_t)(cy + 1) * (size_t)width + (size_t)(cx - 1)];
+                char ul = frame.glyphs[(size_t)(cy - 1) * (size_t)width + (size_t)(cx - 1)];
+                char dr = frame.glyphs[(size_t)(cy + 1) * (size_t)width + (size_t)(cx + 1)];
+                if (ur == '/' && dl == '/') { frame.glyphs[idx] = '/'; continue; }
+                if (ul == '\\' && dr == '\\') { frame.glyphs[idx] = '\\'; continue; }
+                char up = frame.glyphs[idx - (size_t)width];
+                char dn = frame.glyphs[idx + (size_t)width];
+                char lf = frame.glyphs[idx - 1];
+                char rt = frame.glyphs[idx + 1];
+                if (up == '|' && dn == '|') { frame.glyphs[idx] = '|'; continue; }
+                if (lf == '_' && rt == '_') { frame.glyphs[idx] = '_'; continue; }
+            }
         }
     }
 }
@@ -873,6 +953,72 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
                             (unsigned char)((c.g * 3u + (c.g * tint.g) / 255u) >> 2),
                             (unsigned char)((c.b * 3u + (c.b * tint.b) / 255u) >> 2),
                         };
+                    }
+                }
+            }
+        }
+    }
+
+    /* Normal-angle architectural creases: crisp internal corners (pillars, ledges, arches). */
+    if (sbuf.faces && opts && opts->crease_boost && frame.glyphs && frame.depth &&
+        frame.width >= 2 && frame.height >= 2) {
+        Camera cam = camera_for(view);
+        TtyVertex t0 = cam.target;
+        TtyVertex eye = {
+            t0.x + cam.sy * cam.cp * cam.distance,
+            t0.y - cam.sp * cam.distance,
+            t0.z - cam.cy * cam.cp * cam.distance,
+        };
+        for (int cy = 0; cy < frame.height - 1; ++cy) {
+            const size_t srow = (size_t)(cy * TTY_SUB_Y + 1) * (size_t)sw;
+            const size_t srow_dn = (size_t)((cy + 1) * TTY_SUB_Y + 1) * (size_t)sw;
+            for (int cx = 0; cx < frame.width - 1; ++cx) {
+                const size_t idx = (size_t)cy * (size_t)frame.width + (size_t)cx;
+                if (frame.depth[idx] <= 0.0) continue;
+                const size_t si = srow + (size_t)(cx * TTY_SUB_X);
+                if (sbuf.depth[si] <= 0.0) continue;
+                const unsigned f0 = sbuf.faces[si];
+                if (f0 >= mesh.count) continue;
+
+                const size_t si_r = si + (size_t)TTY_SUB_X;
+                const size_t si_d = srow_dn + (size_t)(cx * TTY_SUB_X);
+                int check_r = (frame.depth[idx + 1] > 0.0 && sbuf.depth[si_r] > 0.0 && sbuf.faces[si_r] != f0 && sbuf.faces[si_r] < mesh.count);
+                int check_d = (frame.depth[idx + (size_t)frame.width] > 0.0 && sbuf.depth[si_d] > 0.0 && sbuf.faces[si_d] != f0 && sbuf.faces[si_d] < mesh.count);
+                if (!check_r && !check_d) continue;
+
+                TtyTriangle t = mesh.triangles[f0];
+                TtyVertex n0 = unit(cross(sub(mesh.vertices[t.b], mesh.vertices[t.a]),
+                                          sub(mesh.vertices[t.c], mesh.vertices[t.a])));
+                if (dot(n0, sub(eye, mesh.vertices[t.a])) < 0) n0 = (TtyVertex){-n0.x, -n0.y, -n0.z};
+
+                int v_crease = 0, h_crease = 0;
+                if (check_r) {
+                    TtyTriangle tr = mesh.triangles[sbuf.faces[si_r]];
+                    TtyVertex nr = unit(cross(sub(mesh.vertices[tr.b], mesh.vertices[tr.a]),
+                                              sub(mesh.vertices[tr.c], mesh.vertices[tr.a])));
+                    if (dot(nr, sub(eye, mesh.vertices[tr.a])) < 0) nr = (TtyVertex){-nr.x, -nr.y, -nr.z};
+                    if (dot(n0, nr) < 0.62) v_crease = 1;
+                }
+                if (check_d) {
+                    TtyTriangle td = mesh.triangles[sbuf.faces[si_d]];
+                    TtyVertex nd = unit(cross(sub(mesh.vertices[td.b], mesh.vertices[td.a]),
+                                              sub(mesh.vertices[td.c], mesh.vertices[td.a])));
+                    if (dot(nd, sub(eye, mesh.vertices[td.a])) < 0) nd = (TtyVertex){-nd.x, -nd.y, -nd.z};
+                    if (dot(n0, nd) < 0.62) h_crease = 1;
+                }
+                if (v_crease || h_crease) {
+                    if (fg_rgb) {
+                        TtyRGB c = fg_rgb[idx];
+                        fg_rgb[idx] = (TtyRGB){(unsigned char)(c.r * 0.78f), (unsigned char)(c.g * 0.78f), (unsigned char)(c.b * 0.78f)};
+                    }
+                    if (bg_rgb) {
+                        TtyRGB c = bg_rgb[idx];
+                        bg_rgb[idx] = (TtyRGB){(unsigned char)(c.r * 0.78f), (unsigned char)(c.g * 0.78f), (unsigned char)(c.b * 0.78f)};
+                    }
+                    char cg = frame.glyphs[idx];
+                    if (cg != TTY_GLYPH_HALF_TOP && cg != TTY_GLYPH_HALF_BOT) {
+                        if (v_crease && !h_crease) frame.glyphs[idx] = '|';
+                        else if (h_crease && !v_crease) frame.glyphs[idx] = '_';
                     }
                 }
             }
