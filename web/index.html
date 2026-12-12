@@ -16,8 +16,28 @@
       <span class="brand">ttyworld</span>
       <span class="sep">·</span>
       <span id="telText">Loading Purdue Campus…</span>
+      <button id="mapBtn" type="button" title="Tactical Map (M)">Map</button>
       <button id="mouseLookBtn" type="button" title="Pointer Lock (C)">Look</button>
       <button id="toggleHud" type="button" title="Menu (H)">Menu</button>
+    </div>
+
+    <div class="ping-hud" id="pingHud" hidden></div>
+
+    <div class="map-overlay" id="mapOverlay" hidden>
+      <div class="map-card">
+        <div class="map-header">
+          <span class="brand">PURDUE CAMPUS · TACTICAL MAP</span>
+          <span id="mapCoords" class="map-coords">0, 0</span>
+          <button id="closeMap" class="icon-btn" type="button" title="Close (M)">✕</button>
+        </div>
+        <canvas id="tacMap" width="560" height="560"></canvas>
+        <div class="map-footer">
+          <span><b>Left-Click</b> Ping</span>
+          <span><b>Right-Click</b> Teleport</span>
+          <span><b>Scroll</b> Zoom</span>
+          <span><b>M / Esc</b> Close</span>
+        </div>
+      </div>
     </div>
 
     <div class="crosshair" id="crosshair" aria-hidden="true"></div>
@@ -145,6 +165,6 @@
       <p id="keys" class="hint">WASD walk · 2×W sprint · Space×3 fly · M map · C look</p>
     </aside>
   </main>
-  <script type="module" src="viewer.js?v=22"></script>
+  <script type="module" src="viewer.js?v=23"></script>
 </body>
 </html>

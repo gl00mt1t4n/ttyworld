@@ -273,6 +273,87 @@ input[type="range"] {
   color: rgba(176, 192, 222, 0.55);
   text-align: center;
 }
+
+/* On-screen 3D Ping Beacon HUD */
+.ping-hud[hidden] { display: none; }
+.ping-hud {
+  position: fixed;
+  top: 52px;
+  transform: translateX(-50%);
+  z-index: 19;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(10, 16, 28, 0.78);
+  border: 1px solid rgba(92, 242, 255, 0.75);
+  color: #5cf2ff;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  pointer-events: none;
+  box-shadow: 0 0 14px rgba(92, 242, 255, 0.35);
+  white-space: nowrap;
+}
+
+/* Fortnite-style Interactive Tactical Map Overlay */
+.map-overlay[hidden] { display: none; }
+.map-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: grid;
+  place-items: center;
+  background: rgba(4, 7, 14, 0.62);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+.map-card {
+  display: flex;
+  flex-direction: column;
+  width: min(580px, calc(100vw - 32px));
+  border-radius: 16px;
+  overflow: hidden;
+  background: rgba(9, 13, 24, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 24px 72px rgba(0, 0, 0, 0.72);
+}
+.map-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+.map-header .brand {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.10em;
+  color: #f3c86b;
+}
+.map-coords {
+  font-size: 11px;
+  color: rgba(200, 216, 242, 0.75);
+}
+#tacMap {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  cursor: crosshair;
+  background: #0b111c;
+}
+.map-footer {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 14px;
+  padding: 8px 14px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 10.5px;
+  color: rgba(204, 218, 244, 0.75);
+}
+.map-footer b { color: #f3c86b; }
+
 @media (max-width: 640px) {
   .keybar { display: none; }
   .hud { width: calc(100vw - 28px); }
