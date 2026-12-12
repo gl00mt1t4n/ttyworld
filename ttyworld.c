@@ -1919,8 +1919,9 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
                     continue;
                 }
 
-                /* Hybrid 2x: 2x half-block on near silhouettes & crisp edges; calm tonal ASCII
-                   on smooth interiors AND distant micro-geometry (prevents far-away blocky shimmer). */
+                /* Hybrid 2x: Clean 2x half-block pixels as the canvas, with SPARSE
+                   3D-world-anchored material ASCII accents (brick, marble, foliage,
+                   grass, water, glass, roads) that physically stick to surfaces as you move! */
                 double dist_c = 1.0 / dmax;
                 float far_t = clamp01((float)((dist_c - 7.0) * 0.055));
                 int sil_split = (td <= 0.0 || bd <= 0.0);
@@ -1929,8 +1930,8 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
                 int dg_i = (int)ct.g - (int)cb.g; if (dg_i < 0) dg_i = -dg_i;
                 int db_i = (int)ct.b - (int)cb.b; if (db_i < 0) db_i = -db_i;
                 int cdiff = dr_i + dg_i + db_i;
-                int cdiff_thresh = 54 + (int)(far_t * 92.0f);
-                if (sil_split || depth_split || cdiff > cdiff_thresh) {
+                int cdiff_thresh = 54 + (int)(far_t * 80.0f);
+                if (sil_split || depth_split || cdiff > cdiff_thresh || (dist_c >= 58.0 && style_str <= 0.15f)) {
                     if (frame.glyphs) frame.glyphs[idx] = TTY_GLYPH_HALF_TOP;
                     if (fg_rgb) fg_rgb[idx] = ct;
                     if (bg_rgb) bg_rgb[idx] = cb;
@@ -1941,41 +1942,93 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
                 float mg = ((float)ct.g + (float)cb.g) * (0.5f / 255.0f);
                 float mb = ((float)ct.b + (float)cb.b) * (0.5f / 255.0f);
                 float ml = 0.299f * mr + 0.587f * mg + 0.114f * mb;
-                char g_out;
-                /* Crisp, unmistakable ASCII charm: strong legible glyph contrast up close,
-                   calmly softening in the far distance so horizons stay clean. */
-                float bg_scale = 0.68f;
-                unsigned mat = (ft < mesh.count) ? (mesh.triangles[ft].material & TTY_MAT_MASK) : TTY_MAT_DEFAULT;
 
-                if (do_anchor && dist_c < 85.0 && mat > TTY_MAT_DEFAULT && mat <= TTY_MAT_ATMO) {
-                    const char *alpha = k_mat_alphabets[mat];
-                    int len = k_mat_lengths[mat];
-                    unsigned h = (unsigned)cx * 374761393u + (unsigned)cy * 668265263u;
-                    h = (h ^ (h >> 13)) * 1274126177u;
-                    int gi = (mat == TTY_MAT_WATER)
-                        ? (int)((h + (unsigned)water_step) % (unsigned)len)
-                        : (int)(clamp01(ml) * (float)(len - 1) + 0.5f);
-                    if (gi < 0) gi = 0;
-                    if (gi >= len) gi = len - 1;
-                    g_out = alpha[gi];
-                } else if (style_str > 0.15f) {
+                if (style_str > 0.15f) {
                     int len = k_style_lens[dom_style];
                     int ri = 1 + (int)(clamp01(ml) * (float)(len - 2) + 0.5f);
                     if (ri < 1) ri = 1;
                     if (ri >= len) ri = len - 1;
-                    g_out = k_style_ramps[dom_style][ri];
-                    bg_scale = 0.68f - 0.28f * style_str;
+                    float bg_scale = 0.72f - 0.28f * style_str;
+                    if (frame.glyphs) frame.glyphs[idx] = k_style_ramps[dom_style][ri];
+                    if (fg_rgb) fg_rgb[idx] = to_rgb(mr * 1.20f, mg * 1.20f, mb * 1.20f);
+                    if (bg_rgb) bg_rgb[idx] = dual ? to_rgb(mr * bg_scale, mg * bg_scale, mb * bg_scale) : row_bg;
+                    continue;
+                }
+
+                /* Unproject cell center to exact 3D world point so ASCII accents stick to 3D geometry! */
+                double sc_w = 2.0 / ((double)frame.height * dmax);
+                double vxw = ((double)cx + 0.5 - (double)frame.width * 0.5) * frame.cell_aspect * sc_w;
+                double vyw = ((double)frame.height * 0.5 - (double)cy - 0.5) * sc_w;
+                double vzw = dist_c - cam.distance;
+                double ryw = cam.cp * vyw + cam.sp * vzw;
+                double rzw = cam.cp * vzw - cam.sp * vyw;
+                double wpx = cam.cy * vxw - cam.sy * rzw + t0.x;
+                double wpy = ryw + t0.y;
+                double wpz = cam.sy * vxw + cam.cy * rzw + t0.z;
+
+                /* Power-of-2 world-space LOD cell size so accents stay locked in 3D without shimmering. */
+                double cell_s = dist_c < 14.0 ? 2.0 : (dist_c < 32.0 ? 1.0 : 0.5);
+                unsigned mat = (ft < mesh.count) ? (mesh.triangles[ft].material & TTY_MAT_MASK) : TTY_MAT_DEFAULT;
+                double an_y = 0.0;
+                if (ft < mesh.count) {
+                    TtyTriangle tf = mesh.triangles[ft];
+                    TtyVertex e1 = sub(mesh.vertices[tf.b], mesh.vertices[tf.a]);
+                    TtyVertex e2 = sub(mesh.vertices[tf.c], mesh.vertices[tf.a]);
+                    TtyVertex fn = cross(e1, e2);
+                    double fl = sqrt(dot(fn, fn));
+                    if (fl > 1e-9) an_y = fabs(fn.y) / fl;
+                }
+                int qx = (int)floor((wpx + (mat == TTY_MAT_WATER ? (double)opts->time_phase * 0.6 : 0.0)) * cell_s);
+                int qy = (int)floor(wpy * cell_s);
+                int qz = (int)floor((wpz + (mat == TTY_MAT_WATER ? (double)opts->time_phase * 0.35 : 0.0)) * cell_s);
+                unsigned wh = (unsigned)qx * 374761393u + (unsigned)qy * 668265263u + (unsigned)qz * 2246822519u;
+                wh = (wh ^ (wh >> 13)) * 1274126177u;
+                wh ^= (wh >> 16);
+
+                /* Material-specific sparsity threshold (out of 256) & curated character alphabet. */
+                unsigned thresh = 22u;
+                const char *alpha = ".:;-";
+                int alen = 4;
+                if (mat == TTY_MAT_WATER) {
+                    thresh = 84u; alpha = "~=-_*"; alen = 5;
+                } else if (mat == TTY_MAT_FOLIAGE) {
+                    thresh = 64u; alpha = "',;*"; alen = 4;
+                } else if (mat == TTY_MAT_GLASS) {
+                    thresh = 38u; alpha = "/'+:"; alen = 4;
+                } else if (an_y < 0.48) {
+                    if (mr > mb + 0.10f && mr > 0.25f) {
+                        /* Warm Brick walls (~22% sparse masonry accents) */
+                        thresh = 56u; alpha = "=-:[]:"; alen = 6;
+                    } else {
+                        /* Marble / Limestone (~13% delicate veining & joints) */
+                        thresh = 34u; alpha = ":;_'"; alen = 4;
+                    }
                 } else {
-                    int ri = 1 + (int)(clamp01(ml) * (float)(sizeof(k_tonal_ramp) - 3) + 0.5f);
-                    g_out = k_tonal_ramp[ri];
+                    if (mg > mr + 0.05f && mg > mb + 0.05f) {
+                        /* Grass / Campus Lawns (~10% sparse grass tufts) */
+                        thresh = 25u; alpha = ",'.\""; alen = 4;
+                    } else {
+                        /* Roads / Concrete Plazas (~6% subtle pavement flecks) */
+                        thresh = 16u; alpha = ".,:"; alen = 3;
+                    }
                 }
-                /* Calm far-distance interiors into clean low-res silhouettes (zero gibberish). */
-                float dist_calm = clamp01((float)((dist_c - 65.0) * 0.011));
-                if (dist_calm > 0.0f) {
-                    bg_scale = bg_scale + (0.92f - bg_scale) * dist_calm;
-                    if (dist_calm > 0.62f) g_out = '.';
+
+                /* Fade sparse density smoothly with distance so far skyline stays 100% clean. */
+                float near_w = clamp01((float)((58.0 - dist_c) * (1.0 / 32.0)));
+                unsigned eff_thresh = (unsigned)((float)thresh * near_w);
+                if (!do_anchor || (wh & 255u) >= eff_thresh) {
+                    if (frame.glyphs) frame.glyphs[idx] = TTY_GLYPH_HALF_TOP;
+                    if (fg_rgb) fg_rgb[idx] = ct;
+                    if (bg_rgb) bg_rgb[idx] = cb;
+                    continue;
                 }
-                float fg_scale = 1.24f - 0.18f * dist_calm;
+
+                int gi = (mat == TTY_MAT_WATER)
+                    ? (int)(((wh >> 8) + (unsigned)water_step) % (unsigned)alen)
+                    : (int)((wh >> 8) % (unsigned)alen);
+                char g_out = alpha[gi];
+                float fg_scale = 1.0f + 0.20f * near_w;
+                float bg_scale = 1.0f - 0.22f * near_w;
                 if (frame.glyphs) frame.glyphs[idx] = g_out;
                 if (fg_rgb) fg_rgb[idx] = to_rgb(mr * fg_scale, mg * fg_scale, mb * fg_scale);
                 if (bg_rgb) bg_rgb[idx] = dual ? to_rgb(mr * bg_scale, mg * bg_scale, mb * bg_scale) : row_bg;
@@ -2527,7 +2580,6 @@ void tty_postprocess(TtyFrame frame, TtyRGB *fg_rgb, TtyRGB *bg_rgb,
         const float fstart = opts->fog_start;
         const float fend = opts->fog_end > fstart + 1e-3f ? opts->fog_end : fstart + 1.0f;
         const float inv_span = 1.0f / (fend - fstart);
-        static const char atmo_glyphs[4] = {'`', '.', '\'', ':'};
         const float inv_h = height > 1 ? 1.0f / (float)(height - 1) : 0.0f;
         const int sky3d = opts->use_3d_sky;
         const float cy_cam = sky3d ? (float)cos((double)opts->cam_yaw) : 1.0f;
@@ -2673,14 +2725,6 @@ void tty_postprocess(TtyFrame frame, TtyRGB *fg_rgb, TtyRGB *bg_rgb,
                     const TtyRGB fog_col = lerp_rgb(sky2d, opts->sky_horizon, 0.5f);
                     if (fg_rgb) fg_rgb[i] = lerp_rgb(fg_rgb[i], fog_col, f);
                     if (bg_rgb) bg_rgb[i] = lerp_rgb(bg_rgb[i], fog_col, f);
-                    if (frame.glyphs && f > 0.32f && frame.glyphs[i] != ' ' &&
-                        frame.glyphs[i] != TTY_GLYPH_HALF_TOP &&
-                        frame.glyphs[i] != TTY_GLYPH_HALF_BOT) {
-                        int ai = (int)((1.0f - (f - 0.32f) * (1.0f / 0.68f)) * 3.0f + 0.5f);
-                        if (ai < 0) ai = 0;
-                        if (ai > 3) ai = 3;
-                        frame.glyphs[i] = atmo_glyphs[ai];
-                    }
                     /* Gentle horizontal de-speckle on far skyline cells (keeps foreground razor-sharp). */
                     if (f > 0.35f && x > 0 && frame.depth[i - 1] > 0.0) {
                         float dprev = (float)(1.0 / frame.depth[i - 1]);
@@ -2773,91 +2817,73 @@ void tty_postprocess(TtyFrame frame, TtyRGB *fg_rgb, TtyRGB *bg_rgb,
         }
     }
 
-    /* 3b. True 3D Depth-Occluded Volumetric Weather (3 parallax depth shells tested against depth!). */
-    if ((opts->weather >= TTY_WEATHER_RAIN || opts->fireflies > 0.05f) && frame.glyphs && fg_rgb) {
+    /* 3b. True 3D World-Space Projected Rain & Snow (real 3D droplets projected through camera
+       and depth-tested against frame.depth — zero screen-glued dots, zero stars on buildings!). */
+    if (opts->weather >= TTY_WEATHER_RAIN && frame.glyphs && fg_rgb) {
         const float wt = opts->weather_time;
         const float wind = opts->wind > 0.0f ? opts->wind : 0.45f;
-        const float yaw_f = opts->use_3d_sky ? opts->cam_yaw : 0.0f;
-        const float pit_f = opts->use_3d_sky ? opts->cam_pitch : 0.0f;
-        /* Project camera translation into sideways/vertical parallax for true 3D rain/snow feel */
-        const float cam_pan = opts->cam_x * (float)cos((double)yaw_f) + opts->cam_z * (float)sin((double)yaw_f);
-        if (opts->weather == TTY_WEATHER_RAIN || opts->weather == TTY_WEATHER_STORM) {
-            static const float r_dists[3] = {5.5f, 14.0f, 30.0f};
-            static const float r_speeds[3] = {52.0f, 34.0f, 20.0f};
-            static const float r_alphas[3] = {0.72f, 0.48f, 0.28f};
-            static const unsigned r_masks[3] = {127u, 95u, 63u};
-            const int is_storm = (opts->weather == TTY_WEATHER_STORM);
-            for (int layer = 0; layer < 3; ++layer) {
-                float d_shell = r_dists[layer];
-                int yaw_off = (int)floor((double)(yaw_f * (38.0f + layer * 16.0f) + cam_pan * (6.5f / (1.0f + layer * 0.9f))));
-                int pit_off = (int)floor((double)(pit_f * (24.0f + layer * 8.0f) - opts->cam_y * (2.2f / (1.0f + layer * 0.8f))));
-                int fall_y = (int)floor((double)(wt * r_speeds[layer]));
-                int slant_x = (int)floor((double)(wt * (8.0f + wind * (14.0f - layer * 3.0f))));
-                unsigned mask = is_storm ? (r_masks[layer] >> 1) : r_masks[layer];
-                char streak = (layer == 2) ? '.' : (wind > 0.50f ? '/' : '|');
-                float alpha = r_alphas[layer];
-                for (int y = 0; y < height; ++y) {
-                    size_t row = (size_t)y * (size_t)width;
-                    for (int x = 0; x < width; ++x) {
-                        size_t i = row + (size_t)x;
-                        /* Depth occlusion: buildings/trees closer than d_shell BLOCK this rain layer! */
-                        if (frame.depth[i] > 0.0 && (1.0 / frame.depth[i]) < (double)d_shell) continue;
-                        int rx = x - yaw_off + (int)((float)(y + pit_off) * wind * 0.42f) + slant_x;
-                        int ry = y + pit_off - fall_y;
-                        unsigned h = cell_hash(rx + layer * 97, (ry >> (layer == 0 ? 1 : 0)) + layer * 31);
-                        if ((h & mask) == 0u) {
-                            frame.glyphs[i] = streak;
-                            fg_rgb[i] = lerp_rgb(fg_rgb[i], (TtyRGB){186, 214, 246}, alpha);
-                        }
-                    }
-                }
-            }
-        } else if (opts->weather == TTY_WEATHER_SNOW) {
-            static const float s_dists[3] = {5.0f, 13.0f, 28.0f};
-            static const float s_speeds[3] = {9.5f, 6.2f, 3.8f};
-            static const float s_alphas[3] = {0.88f, 0.62f, 0.36f};
-            static const char s_glyphs[3] = {'*', '+', '.'};
-            for (int layer = 0; layer < 3; ++layer) {
-                float d_shell = s_dists[layer];
-                int yaw_off = (int)floor((double)(yaw_f * (36.0f + layer * 15.0f) + cam_pan * (6.0f / (1.0f + layer * 0.9f))));
-                int pit_off = (int)floor((double)(pit_f * (22.0f + layer * 8.0f) - opts->cam_y * (2.0f / (1.0f + layer * 0.8f))));
-                int fall_y = (int)floor((double)(wt * s_speeds[layer]));
-                float alpha = s_alphas[layer];
-                char g_s = s_glyphs[layer];
-                for (int y = 0; y < height; ++y) {
-                    size_t row = (size_t)y * (size_t)width;
-                    int drift = (int)floor((double)(sin((double)(wt * (1.2f + layer * 0.3f) + (float)(y + pit_off) * 0.16f)) * (2.8f + wind * 1.8f)));
-                    for (int x = 0; x < width; ++x) {
-                        size_t i = row + (size_t)x;
-                        if (frame.depth[i] > 0.0 && (1.0 / frame.depth[i]) < (double)d_shell) continue;
-                        unsigned h = cell_hash(x - yaw_off + drift + layer * 73, y + pit_off - fall_y + layer * 41);
-                        if ((h & 127u) == 0u) {
-                            frame.glyphs[i] = g_s;
-                            fg_rgb[i] = lerp_rgb(fg_rgb[i], (TtyRGB){244, 248, 255}, alpha);
-                        }
-                    }
-                }
-            }
-        }
-        if (opts->fireflies > 0.08f) {
-            int yaw_off = (int)floor((double)(yaw_f * 44.0f + cam_pan * 5.0f));
-            int pit_off = (int)floor((double)(pit_f * 26.0f));
-            int y_start = height / 3;
-            for (int y = y_start; y < height - 1; ++y) {
-                size_t row = (size_t)y * (size_t)width;
-                for (int x = 0; x < width; ++x) {
-                    size_t i = row + (size_t)x;
-                    if (frame.depth[i] > 0.0 && (1.0 / frame.depth[i]) < 7.0) continue;
-                    int fx = x - yaw_off + (int)floor((double)(sin((double)(wt * 0.9f + (float)y * 0.4f)) * 2.0f));
-                    int fy = y + pit_off + (int)floor((double)(cos((double)(wt * 0.7f + (float)x * 0.3f)) * 1.5f));
-                    unsigned h = cell_hash(fx, fy);
-                    if ((h & 511u) == 0u) {
-                        float pulse = 0.5f + 0.5f * (float)sin((double)(wt * 4.5f + (float)(h & 63u)));
-                        if (pulse > 0.35f) {
-                            frame.glyphs[i] = pulse > 0.78f ? '*' : '.';
-                            fg_rgb[i] = lerp_rgb(fg_rgb[i], (TtyRGB){255, 228, 110}, opts->fireflies * pulse);
-                        }
-                    }
+        const float cy_w = (float)cos((double)opts->cam_yaw);
+        const float sy_w = (float)sin((double)opts->cam_yaw);
+        const float cp_w = (float)cos((double)opts->cam_pitch);
+        const float sp_w = (float)sin((double)opts->cam_pitch);
+        const float half_w = (float)width * 0.5f;
+        const float half_h = (float)height * 0.5f;
+        const float inv_aspect = 1.0f / (float)(frame.cell_aspect > 0.0 ? frame.cell_aspect : 0.5);
+        const int is_snow = (opts->weather == TTY_WEATHER_SNOW);
+        const int is_storm = (opts->weather == TTY_WEATHER_STORM);
+        const float fall_v = is_snow ? 2.4f : (is_storm ? 22.0f : 16.0f);
+        const float wind_v = is_snow ? (wind * 1.4f) : (wind * 4.5f);
+        const float grid_step = is_snow ? 3.0f : (is_storm ? 2.4f : 3.0f);
+        const int rad_xz = is_storm ? 8 : 7;
+        const int rad_y = 4;
+        const int bx0 = (int)floor((double)(opts->cam_x / grid_step));
+        const int by0 = (int)floor((double)(opts->cam_y / grid_step));
+        const int bz0 = (int)floor((double)(opts->cam_z / grid_step));
+        const TtyRGB drop_col = is_snow ? (TtyRGB){242, 248, 255} : (TtyRGB){184, 214, 246};
+
+        for (int gz = bz0 - rad_xz; gz <= bz0 + rad_xz; ++gz) {
+            for (int gx = bx0 - rad_xz; gx <= bx0 + rad_xz; ++gx) {
+                for (int gy = by0 - 1; gy <= by0 + rad_y; ++gy) {
+                    unsigned h = (unsigned)gx * 374761393u + (unsigned)gy * 668265263u + (unsigned)gz * 2246822519u;
+                    h = (h ^ (h >> 13)) * 1274126177u;
+                    float jx = (float)(h & 255u) * (1.0f / 255.0f);
+                    float jy = (float)((h >> 8) & 255u) * (1.0f / 255.0f);
+                    float jz = (float)((h >> 16) & 255u) * (1.0f / 255.0f);
+                    /* World-space falling position wrapped seamlessly inside the 3D volume */
+                    float wy_raw = ((float)gy + jy) * grid_step - wt * fall_v;
+                    float span_y = (float)(rad_y + 2) * grid_step;
+                    float wy = opts->cam_y - grid_step + (wy_raw - (opts->cam_y - grid_step)) -
+                               (float)floor((double)((wy_raw - (opts->cam_y - grid_step)) / span_y)) * span_y;
+                    float wx = ((float)gx + jx) * grid_step + (is_snow ? fast_sin_f(wt * 1.3f + (float)(h & 31u)) * 0.9f : -wt * wind_v);
+                    float span_x = (float)(rad_xz * 2 + 1) * grid_step;
+                    wx = opts->cam_x - span_x * 0.5f + (wx - (opts->cam_x - span_x * 0.5f)) -
+                         (float)floor((double)((wx - (opts->cam_x - span_x * 0.5f)) / span_x)) * span_x;
+                    float wz = ((float)gz + jz) * grid_step;
+
+                    /* Transform 3D world droplet into camera space */
+                    float dx = wx - opts->cam_x;
+                    float dy = wy - opts->cam_y;
+                    float dz = wz - opts->cam_z;
+                    float cz = cy_w * dz - sy_w * dx;
+                    float cx_v = cy_w * dx + sy_w * dz;
+                    float cy_v = cp_w * dy - sp_w * cz;
+                    float cz_v = sp_w * dy + cp_w * cz;
+                    if (cz_v < 1.2f || cz_v > 28.0f) continue;
+
+                    float inv_z = 1.0f / cz_v;
+                    int sx = (int)(half_w + cx_v * half_h * inv_z * inv_aspect);
+                    int sy = (int)(half_h - cy_v * half_h * inv_z);
+                    if (sx < 0 || sx >= width || sy < 0 || sy >= height) continue;
+
+                    size_t i = (size_t)sy * (size_t)width + (size_t)sx;
+                    /* True 3D depth occlusion: buildings/trees in front of this droplet BLOCK it! */
+                    if (frame.depth[i] > 0.0 && (double)inv_z < frame.depth[i]) continue;
+
+                    float alpha = clamp01(1.0f - cz_v * (1.0f / 28.0f)) * (is_snow ? 0.80f : 0.58f);
+                    char g_d = is_snow ? (cz_v < 9.0f ? '*' : (cz_v < 18.0f ? '+' : '.'))
+                                       : (cz_v < 14.0f ? (wind > 0.45f ? '/' : '|') : '.');
+                    frame.glyphs[i] = g_d;
+                    fg_rgb[i] = lerp_rgb(fg_rgb[i], drop_col, alpha);
                 }
             }
         }
