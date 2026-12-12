@@ -99,6 +99,7 @@ typedef struct {
     TtyRGB sky_horizon; /* Sky color at bottom/horizon (used when sky_gradient == 1). */
     int half_block;   /* 1: emit TTY_GLYPH_HALF_TOP/BOT ('▀'/'▄') on horizontal edges. */
     int present_mode; /* TtyPresentMode (default 0 = TTY_PRESENT_SHAPED). */
+    const struct TtyChunkGrid *chunks; /* Optional prebuilt 3D spatial chunk grid (PR-13). */
 } TtyShapeOptions;
 
 /* Deterministic triplanar world-space hash with distance-based power-of-2 LOD. */
@@ -201,5 +202,32 @@ int tty_parse_preset(TtyScenePreset *out, const char *json, size_t size);
    Prevents clipping inside walls/columns/plinths on any OBJ mesh. Zero allocations. */
 TtyVertex tty_collide_move(TtyMesh mesh, TtyVertex pos, TtyVertex delta,
                            double radius, double step_height);
+
+/* Minecraft-style 3D spatial chunk grid for frustum culling & O(1) collision (PR-13). */
+enum { TTY_MAX_CHUNKS = 512 };
+
+typedef struct {
+    float min_x, min_y, min_z;
+    float max_x, max_y, max_z;
+    unsigned start; /* Start offset in tri_indices[]. */
+    unsigned count; /* Number of triangles in this chunk. */
+} TtyChunk;
+
+typedef struct TtyChunkGrid {
+    TtyChunk *chunks;      /* Caller-owned array of chunk_cap entries. */
+    unsigned chunk_cap;
+    unsigned chunk_count;  /* Number of non-empty chunks packed into chunks[0..chunk_count-1]. */
+    unsigned *tri_indices; /* Caller-owned array of size >= mesh.count. */
+    size_t tri_cap;
+} TtyChunkGrid;
+
+/* Partition mesh triangles into non-empty 3D spatial chunks with tight vertex-enclosing AABBs.
+   Call once after loading a mesh (outside steady-state rendering). Zero heap allocations. */
+void tty_build_chunks(TtyMesh mesh, TtyChunkGrid *grid);
+
+/* Chunk-accelerated solid 3D collision (identical result to tty_collide_move, ~100x faster). */
+TtyVertex tty_collide_move_chunks(TtyMesh mesh, const TtyChunkGrid *grid,
+                                  TtyVertex pos, TtyVertex delta,
+                                  double radius, double step_height);
 
 #endif

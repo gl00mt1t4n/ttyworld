@@ -37,6 +37,9 @@ static int has_preset;
 static TtyVertex moved_pos;
 static double shadow_depth[128 * 128];
 static ObjMesh models[2];
+static TtyChunk chunk_buf[2][TTY_MAX_CHUNKS];
+static unsigned chunk_tris[2][OBJ_ITEMS];
+static TtyChunkGrid chunk_grids[2];
 static double model_extent[2] = {7.0, 7.0};
 static unsigned active;
 static unsigned mesh_version;
@@ -85,8 +88,17 @@ EXPORT(load) size_t load(size_t bytes, int built_in) {
         double r = fmax(fabs(v.x), fmax(fabs(v.y), fabs(v.z)));
         if (r > ext) ext = r;
     }
-    model_extent[active ^ 1] = fmin(200.0, ext * 1.25);
-    active ^= 1;
+    int slot = active ^ 1;
+    model_extent[slot] = fmin(200.0, ext * 1.25);
+    chunk_grids[slot] = (TtyChunkGrid){
+        .chunks = chunk_buf[slot],
+        .chunk_cap = TTY_MAX_CHUNKS,
+        .chunk_count = 0,
+        .tri_indices = chunk_tris[slot],
+        .tri_cap = OBJ_ITEMS,
+    };
+    tty_build_chunks((TtyMesh){next->vertices, next->triangles, next->triangles_used}, &chunk_grids[slot]);
+    active = slot;
     ++mesh_version;
     temporal_hist.prev_width = 0;
     temporal_hist.prev_height = 0;
@@ -119,8 +131,8 @@ EXPORT(clear_preset) void clear_preset(void) {
 EXPORT(move_player) void move_player(double x, double y, double z,
                                      double dx, double dy, double dz,
                                      double radius, double step_h) {
-    moved_pos = tty_collide_move(current(), (TtyVertex){x, y, z},
-                                 (TtyVertex){dx, dy, dz}, radius, step_h);
+    moved_pos = tty_collide_move_chunks(current(), &chunk_grids[active], (TtyVertex){x, y, z},
+                                        (TtyVertex){dx, dy, dz}, radius, step_h);
 }
 EXPORT(moved_x) double moved_x(void) { return moved_pos.x; }
 EXPORT(moved_y) double moved_y(void) { return moved_pos.y; }
@@ -211,6 +223,7 @@ EXPORT(render_shaped) void render_shaped(int cols, int rows, double aspect,
         .sky_horizon = sky_horizon,
         .half_block = half_block,
         .present_mode = present_mode,
+        .chunks = &chunk_grids[active],
     };
     if (has_preset && style_strength <= 0.0) {
         for (int k = 0; k < 4; ++k) opts.style_weights[k] = active_preset.style_weights[k];

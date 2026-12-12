@@ -103,21 +103,28 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
     TtyRGB *prev_fg = malloc(MAX_CELLS * sizeof *prev_fg);
     TtyRGB *prev_bg = malloc(MAX_CELLS * sizeof *prev_bg);
     double *shadow_d = malloc(128 * 128 * sizeof *shadow_d);
+    TtyChunk *chunks = malloc(TTY_MAX_CHUNKS * sizeof *chunks);
+    unsigned *chunk_tris = malloc((mesh.count ? mesh.count : 1) * sizeof *chunk_tris);
     size_t out_cap = (size_t)MAX_CELLS * 64 + 4096;
     char *out_buf = malloc(out_cap);
 
     if (!glyphs || !depth || !fg || !bg || !sent_g || !sent_fg || !sent_bg ||
         !sub_d || !sub_f || !sub_c || !br || !bgc || !bb ||
-        !prev_g || !prev_d || !prev_fg || !prev_bg || !shadow_d || !out_buf) {
+        !prev_g || !prev_d || !prev_fg || !prev_bg || !shadow_d || !chunks || !chunk_tris || !out_buf) {
         fprintf(stderr, "ttyworld --live: out of memory\n");
         free(glyphs); free(depth); free(fg); free(bg);
         free(sent_g); free(sent_fg); free(sent_bg);
         free(sub_d); free(sub_f); free(sub_c);
         free(br); free(bgc); free(bb);
         free(prev_g); free(prev_d); free(prev_fg); free(prev_bg);
-        free(shadow_d); free(out_buf);
+        free(shadow_d); free(chunks); free(chunk_tris); free(out_buf);
         return 1;
     }
+    TtyChunkGrid chunk_grid = {
+        .chunks = chunks, .chunk_cap = TTY_MAX_CHUNKS, .chunk_count = 0,
+        .tri_indices = chunk_tris, .tri_cap = mesh.count,
+    };
+    tty_build_chunks(mesh, &chunk_grid);
 
     struct termios orig_term;
     int is_tty = isatty(STDIN_FILENO);
@@ -355,7 +362,7 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
                 vert * step * 0.8,
                 (cy * fwd + sy * strafe) * step,
             };
-            view.target = tty_collide_move(mesh, view.target, delta, 0.26, 0.22);
+            view.target = tty_collide_move_chunks(mesh, &chunk_grid, view.target, delta, 0.26, 0.22);
         }
         if (view.pitch < -1.35) view.pitch = -1.35;
         if (view.pitch > 1.35) view.pitch = 1.35;
@@ -421,6 +428,7 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
             .style_strength = style_mode > 0 ? 0.85f : 0.0f,
             .sky_gradient = atmo_on, .sky_top = sky_top, .sky_horizon = sky_hor,
             .present_mode = present_mode,
+            .chunks = &chunk_grid,
         };
         if (style_mode > 0) tty_style_weights_from_slider((float)(style_mode - 1), sopts.style_weights);
 
@@ -546,6 +554,6 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
     free(sub_d); free(sub_f); free(sub_c);
     free(br); free(bgc); free(bb);
     free(prev_g); free(prev_d); free(prev_fg); free(prev_bg);
-    free(shadow_d); free(out_buf);
+    free(shadow_d); free(chunks); free(chunk_tris); free(out_buf);
     return 0;
 }

@@ -424,6 +424,33 @@ int main(void) {
         tty_postprocess(f, out_fg, out_bg, (TtyPostBuffer){br, bgc, bb}, &pop);
         /* Verify PICO-8 output is exact member of the 16-color palette (e.g. non-NaN valid RGB) */
         assert(out_fg[3 * 8 + 4].r <= 255);
+
+        /* PR-13: 3D spatial chunking produces bit-identical render & collision (zero allocs). */
+        TtyChunk cbuf[16];
+        unsigned ctris[8];
+        TtyChunkGrid cgrid = {.chunks = cbuf, .chunk_cap = 16, .tri_indices = ctris, .tri_cap = 8};
+        tty_build_chunks(wmesh, &cgrid);
+        assert(cgrid.chunk_count > 0);
+        unsigned total_ct = 0;
+        for (unsigned ci = 0; ci < cgrid.chunk_count; ++ci) total_ct += cgrid.chunks[ci].count;
+        assert(total_ct == wmesh.count);
+        TtyVertex cp1 = tty_collide_move_chunks(wmesh, &cgrid, (TtyVertex){0, 0.5, -0.5}, (TtyVertex){0, 0, 1.0}, 0.25, 0.22);
+        TtyVertex cp2 = tty_collide_move_chunks(wmesh, &cgrid, (TtyVertex){0, 0.5, -0.5}, (TtyVertex){0.6, 0, 1.0}, 0.25, 0.22);
+        TtyVertex cp3 = tty_collide_move_chunks(wmesh, &cgrid, (TtyVertex){0, 0.26, 1.1}, (TtyVertex){0, 0, 0.3}, 0.25, 0.22);
+        assert(cp1.z == p1.z && cp2.x == p2.x && cp2.z == p2.z && cp3.y == p3.y && cp3.z == p3.z);
+
+        TtyChunkGrid mgrid = {.chunks = cbuf, .chunk_cap = 16, .tri_indices = ctris, .tri_cap = 8};
+        tty_build_chunks(mesh, &mgrid);
+        char g_plain[64], g_chunk[64];
+        TtyRGB fg_plain[64], bg_plain[64], fg_chunk[64], bg_chunk[64];
+        TtyFrame f1 = {8, 8, 1, g_plain, depths + 1, NULL};
+        TtyFrame f2 = {8, 8, 1, g_chunk, depths + 1, NULL};
+        TtyShapeOptions sop_plain = {.dual_color = 1, .present_mode = TTY_PRESENT_HYBRID_2X};
+        TtyShapeOptions sop_chunk = {.dual_color = 1, .present_mode = TTY_PRESENT_HYBRID_2X, .chunks = &mgrid};
+        tty_render_shaped(f1, mesh, overhead, light, NULL, (TtySubBuffer){s_depth, s_faces, s_rgb}, fg_plain, bg_plain, &sop_plain);
+        tty_render_shaped(f2, mesh, overhead, light, NULL, (TtySubBuffer){s_depth, s_faces, s_rgb}, fg_chunk, bg_chunk, &sop_chunk);
+        assert(memcmp(g_plain, g_chunk, 64) == 0);
+        assert(memcmp(fg_plain, fg_chunk, sizeof fg_plain) == 0);
     }
 
     rendering = 0;

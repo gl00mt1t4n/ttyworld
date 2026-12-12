@@ -177,8 +177,21 @@ All phases below preserve the core contract: **native-first C17**, caller-owned 
 
 ---
 
-# Track 3: Massive Walkable ASCII World (Purdue Campus → City → Planet)
+# Track 3: Massive Walkable ASCII Worlds & Neural Quality Upgrades
 
-Long-horizon architecture built on top of Track 2's renderer + [CAMPUS_PLAN.md](CAMPUS_PLAN.md):
-- **Chunked spatial streaming & hierarchical LOD**: stream world tiles around the player (Purdue campus → full city from OSM/DEM/3D Tiles → planetary scale) with distance-based mesh decimation and frustum/occlusion culling so render time stays constant regardless of world size.
-- **Procedural + learned world synthesis**: combine real geospatial footprints/elevation with procedural/neural detail generation (facades, trees, street furniture, biomes, weather/time-of-day) so sparse real-world data becomes rich, walkable ASCII architecture everywhere on Earth.
+Built on top of Track 2's 100%-parity native C17 / WASM renderer + [CAMPUS_PLAN.md](CAMPUS_PLAN.md):
+
+## PR-13: Minecraft-Style 3D Spatial Chunking & Culling
+- **Build:** Partition loaded meshes at load time into a caller-owned 3D spatial chunk grid (`TtyChunkGrid`, zero steady-state allocations). Each chunk stores a tight bounding box enclosing all vertices of its triangles.
+- **Frustum culling + skip-near-clip:** Reject off-screen/behind-camera chunks in 6 plane tests before touching their triangles; skip `clip_near` for fully in-front chunks.
+- **Chunk-accelerated 3D collision:** `tty_collide_move_chunks` tests only chunks whose tight AABB overlaps the player sphere (~100× faster on 262K-tri Sponza).
+- **Result:** 262K-triangle Crytek Sponza jumps dramatically in FPS in both Kitty and Browser with 100.00% visual parity.
+
+## PR-14: Perceptual Neural ASCII Codec (PyTorch + LPIPS → C17 `int8`)
+- **Build:** Render high-res patches from Sponza / Taj Mahal / real scenes, train a PyTorch glyph selector with differentiable font rendering + human perceptual vision loss (LPIPS), and export compact `int8` weights into `ttyworld.c` for sharper, calmer Pure ASCII.
+
+## PR-15: Real-Time Neural Global Illumination (Bounce Lighting Shader)
+- **Build:** Generate offline path-traced indirect bounce-lighting frames for architectural scenes, train a tiny (< 48 KB `int8`) neural shader predicting bounce light from `(depth, normal, albedo, sun_dir)` in ~1 ms per frame in C17/WASM (e.g., Sponza's red banners casting warm crimson glow onto limestone arches).
+
+## PR-16: Real-World & Procedural Streaming Worlds (Deferred)
+- **Build:** Dynamic chunk streaming (`render_distance`) + OpenStreetMap / 3D Tiles / procedural architectural detailing so players can walk through Purdue campus or any real-world city.

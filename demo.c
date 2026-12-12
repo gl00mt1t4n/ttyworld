@@ -160,11 +160,18 @@ int main(int argc, char **argv) {
         float *bgc = malloc(cnt * sizeof *bgc);
         float *bb = malloc(cnt * sizeof *bb);
         double dmap[128 * 128];
-        if (!dg || !dd || !dfg || !dbg || !sd || !sf || !sc || !br || !bgc || !bb) {
+        TtyChunk dchunks[TTY_MAX_CHUNKS];
+        unsigned *dctris = malloc((mesh.count ? mesh.count : 1) * sizeof *dctris);
+        if (!dg || !dd || !dfg || !dbg || !sd || !sf || !sc || !br || !bgc || !bb || !dctris) {
             free(dg); free(dd); free(dfg); free(dbg); free(sd); free(sf); free(sc);
-            free(br); free(bgc); free(bb); free(loaded);
+            free(br); free(bgc); free(bb); free(dctris); free(loaded);
             return 1;
         }
+        TtyChunkGrid dgrid = {
+            .chunks = dchunks, .chunk_cap = TTY_MAX_CHUNKS, .chunk_count = 0,
+            .tri_indices = dctris, .tri_cap = mesh.count,
+        };
+        tty_build_chunks(mesh, &dgrid);
         TtyFrame df = {width, height, 0.5, dg, dd, NULL};
         TtyView dv = is_hd_obs
             ? (TtyView){.yaw = 0.0, .pitch = 0.04, .distance = 0.0, .target = {0.0, 1.65, -8.0}}
@@ -213,6 +220,7 @@ int main(int argc, char **argv) {
                 .time_phase = (float)tphase,
                 .sky_gradient = 1, .sky_top = sky_t, .sky_horizon = sky_h,
                 .present_mode = present_mode,
+                .chunks = &dgrid,
             };
             tty_render_shaped(df, mesh, dv, dl, dl.direct > 0.0 ? &dsun : NULL,
                               (TtySubBuffer){sd, sf, sc}, dfg, dbg, &dopts);
@@ -234,7 +242,7 @@ int main(int argc, char **argv) {
             frames_done++;
         }
         free(dg); free(dd); free(dfg); free(dbg); free(sd); free(sf); free(sc);
-        free(br); free(bgc); free(bb); free(loaded);
+        free(br); free(bgc); free(bb); free(dctris); free(loaded);
         return fflush(stdout) == EOF;
     }
     if (live) {

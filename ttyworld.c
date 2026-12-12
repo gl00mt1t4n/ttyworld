@@ -169,16 +169,28 @@ static int covers(double value, ScreenVertex a, ScreenVertex b) {
 
 static void raster(TtyFrame f, ScreenVertex a, ScreenVertex b, ScreenVertex c,
                    char glyph, const Shading *shading, unsigned face) {
+    double min_x = fmin(a.x, fmin(b.x, c.x));
+    double max_x = fmax(a.x, fmax(b.x, c.x));
+    int left = (int)ceil(min_x - 0.5);
+    int right = (int)floor(max_x - 0.5);
+    if (left < 0) left = 0;
+    if (right >= f.width) right = f.width - 1;
+    if (left > right) return;
+
+    double min_y = fmin(a.y, fmin(b.y, c.y));
+    double max_y = fmax(a.y, fmax(b.y, c.y));
+    int top = (int)ceil(min_y - 0.5);
+    int bottom = (int)floor(max_y - 0.5);
+    if (top < 0) top = 0;
+    if (bottom >= f.height) bottom = f.height - 1;
+    if (top > bottom) return;
+
     double area = edge(a, b, c.x, c.y);
     if (area == 0 || !isfinite(area)) return;
     if (area < 0) { ScreenVertex tmp = b; b = c; c = tmp; area = -area; }
-    int left = (int)fmax(0, fmin(f.width, floor(fmin(a.x, fmin(b.x, c.x)))));
-    int top = (int)fmax(0, fmin(f.height, floor(fmin(a.y, fmin(b.y, c.y)))));
-    int right = (int)fmax(0, fmin(f.width, ceil(fmax(a.x, fmax(b.x, c.x)))));
-    int bottom = (int)fmax(0, fmin(f.height, ceil(fmax(a.y, fmax(b.y, c.y)))));
     double inv_area = 1 / area;
-    for (int y = top; y < bottom; ++y) {
-        for (int x = left; x < right; ++x) {
+    for (int y = top; y <= bottom; ++y) {
+        for (int x = left; x <= right; ++x) {
             double u = edge(b, c, x + 0.5, y + 0.5);
             double v = edge(c, a, x + 0.5, y + 0.5);
             double w = edge(a, b, x + 0.5, y + 0.5);
@@ -238,6 +250,163 @@ static void draw(TtyFrame frame, TtyMesh mesh, Camera camera, Shading *shading) 
 static Camera camera_for(TtyView view) {
     return (Camera){cos(view.yaw), sin(view.yaw), cos(view.pitch), sin(view.pitch),
                     view.distance, view.target};
+}
+
+static void draw_chunks(TtyFrame frame, TtyMesh mesh, const TtyChunkGrid *grid,
+                        Camera camera, Shading *shading) {
+    if (!grid || grid->chunk_count == 0 || !grid->chunks || !grid->tri_indices) {
+        draw(frame, mesh, camera, shading);
+        return;
+    }
+    double cy = camera.cy, sy = camera.sy, cp = camera.cp, sp = camera.sp;
+    TtyVertex t0 = camera.target;
+    double z0 = cy * t0.z - sy * t0.x;
+    double tx = -(cy * t0.x + sy * t0.z), ty = -(cp * t0.y - sp * z0);
+    double tz = camera.distance - (sp * t0.y + cp * z0);
+    TtyVertex eye = {t0.x + sy * cp * camera.distance, t0.y - sp * camera.distance,
+                     t0.z - cy * cp * camera.distance};
+
+    /* Exact camera-space frustum half-slopes (with small epsilon margin). */
+    const double hx = ((double)frame.width * frame.cell_aspect / (double)frame.height) * 1.01;
+    const double hy = 1.01;
+
+    /* Frustum-cull chunks & sort visible chunks front-to-back (stack-only, zero allocs). */
+    unsigned vis_id[TTY_MAX_CHUNKS];
+    float vis_z[TTY_MAX_CHUNKS];
+    float vis_min_z[TTY_MAX_CHUNKS];
+    unsigned char vis_no_clip[TTY_MAX_CHUNKS];
+    unsigned n_vis = 0;
+
+    unsigned limit = grid->chunk_count;
+    if (limit > TTY_MAX_CHUNKS) limit = TTY_MAX_CHUNKS;
+
+    for (unsigned ci = 0; ci < limit; ++ci) {
+        const TtyChunk *ch = &grid->chunks[ci];
+        if (ch->count == 0) continue;
+        double bx[2] = {(double)ch->min_x, (double)ch->max_x};
+        double by[2] = {(double)ch->min_y, (double)ch->max_y};
+        double bz[2] = {(double)ch->min_z, (double)ch->max_z};
+        int out_near = 1, out_l = 1, out_r = 1, out_b = 1, out_t = 1;
+        double min_cz = 1e30, sum_cz = 0.0;
+        for (int ix = 0; ix < 2; ++ix) {
+            for (int iy = 0; iy < 2; ++iy) {
+                for (int iz = 0; iz < 2; ++iz) {
+                    double vx = bx[ix], vy = by[iy], vz = bz[iz];
+                    double rz = cy * vz - sy * vx;
+                    double cx = cy * vx + sy * vz + tx;
+                    double cy_c = cp * vy - sp * rz + ty;
+                    double cz = sp * vy + cp * rz + tz;
+                    if (cz < min_cz) min_cz = cz;
+                    sum_cz += cz;
+                    if (cz >= near_z) out_near = 0;
+                    if (cx + cz * hx >= 0.0) out_l = 0;
+                    if (cx - cz * hx <= 0.0) out_r = 0;
+                    if (cy_c + cz * hy >= 0.0) out_b = 0;
+                    if (cy_c - cz * hy <= 0.0) out_t = 0;
+                }
+            }
+        }
+        if (out_near || out_l || out_r || out_b || out_t) continue;
+        vis_id[n_vis] = ci;
+        vis_z[n_vis] = (float)(sum_cz * 0.125);
+        vis_min_z[n_vis] = (float)min_cz;
+        vis_no_clip[n_vis] = (min_cz >= near_z) ? 1u : 0u;
+        ++n_vis;
+    }
+
+    /* Insertion sort visible chunks front-to-back for early Z & occlusion rejection. */
+    for (unsigned i = 1; i < n_vis; ++i) {
+        unsigned id = vis_id[i];
+        float key = vis_z[i];
+        float mz = vis_min_z[i];
+        unsigned char nc = vis_no_clip[i];
+        unsigned j = i;
+        while (j > 0 && vis_z[j - 1] > key) {
+            vis_id[j] = vis_id[j - 1];
+            vis_z[j] = vis_z[j - 1];
+            vis_min_z[j] = vis_min_z[j - 1];
+            vis_no_clip[j] = vis_no_clip[j - 1];
+            --j;
+        }
+        vis_id[j] = id;
+        vis_z[j] = key;
+        vis_min_z[j] = mz;
+        vis_no_clip[j] = nc;
+    }
+
+    for (unsigned vi = 0; vi < n_vis; ++vi) {
+        const TtyChunk *ch = &grid->chunks[vis_id[vi]];
+        const int no_clip = vis_no_clip[vi];
+        /* Exact conservative depth-buffer occlusion culling for chunks behind already-drawn walls. */
+        if (no_clip && vi >= 4 && ch->count >= 32) {
+            double bx[2] = {(double)ch->min_x, (double)ch->max_x};
+            double by[2] = {(double)ch->min_y, (double)ch->max_y};
+            double bz[2] = {(double)ch->min_z, (double)ch->max_z};
+            double s_min_x = 1e30, s_max_x = -1e30, s_min_y = 1e30, s_max_y = -1e30;
+            double max_inv_z = 1.0 / (double)vis_min_z[vi];
+            for (int ix = 0; ix < 2; ++ix) {
+                for (int iy = 0; iy < 2; ++iy) {
+                    for (int iz = 0; iz < 2; ++iz) {
+                        double vx = bx[ix], vy = by[iy], vz = bz[iz];
+                        double rz = cy * vz - sy * vx;
+                        TtyVertex cv = {cy * vx + sy * vz + tx, cp * vy - sp * rz + ty, sp * vy + cp * rz + tz};
+                        ScreenVertex sv = project(frame, cv);
+                        if (sv.x < s_min_x) s_min_x = sv.x;
+                        if (sv.x > s_max_x) s_max_x = sv.x;
+                        if (sv.y < s_min_y) s_min_y = sv.y;
+                        if (sv.y > s_max_y) s_max_y = sv.y;
+                    }
+                }
+            }
+            int x0 = (int)floor(s_min_x); if (x0 < 0) x0 = 0;
+            int x1 = (int)ceil(s_max_x);  if (x1 >= frame.width) x1 = frame.width - 1;
+            int y0 = (int)floor(s_min_y); if (y0 < 0) y0 = 0;
+            int y1 = (int)ceil(s_max_y);  if (y1 >= frame.height) y1 = frame.height - 1;
+            int occluded = 1;
+            for (int oy = y0; oy <= y1 && occluded; ++oy) {
+                const double *drow = frame.depth + (size_t)oy * (size_t)frame.width;
+                for (int ox = x0; ox <= x1; ++ox) {
+                    if (drow[ox] < max_inv_z) { occluded = 0; break; }
+                }
+            }
+            if (occluded) continue;
+        }
+        const unsigned end = ch->start + ch->count;
+        for (unsigned k = ch->start; k < end; ++k) {
+            unsigned fi = grid->tri_indices[k];
+            TtyTriangle t = mesh.triangles[fi];
+            TtyVertex tri[3] = {mesh.vertices[t.a], mesh.vertices[t.b], mesh.vertices[t.c]};
+            if (shading) {
+                TtyVertex n = unit(cross(sub(tri[1], tri[0]), sub(tri[2], tri[0])));
+                if (dot(n, sub(eye, tri[0])) < 0) n = (TtyVertex){-n.x, -n.y, -n.z};
+                shading->normal = n;
+                shading->albedo = unpack565(t.color565);
+            }
+            for (int j = 0; j < 3; ++j) {
+                TtyVertex v = tri[j];
+                double z = cy * v.z - sy * v.x;
+                tri[j] = (TtyVertex){cy * v.x + sy * v.z + tx, cp * v.y - sp * z + ty,
+                                     sp * v.y + cp * z + tz};
+            }
+            if (no_clip) {
+                ScreenVertex a = project(frame, tri[0]);
+                ScreenVertex b = project(frame, tri[1]);
+                ScreenVertex c = project(frame, tri[2]);
+                raster(frame, a, b, c, t.glyph, shading, fi);
+            } else {
+                TtyVertex clipped[4];
+                int n = clip_near(tri, clipped);
+                if (n < 3) continue;
+                ScreenVertex a = project(frame, clipped[0]);
+                ScreenVertex b = project(frame, clipped[1]);
+                for (int j = 2; j < n; ++j) {
+                    ScreenVertex c = project(frame, clipped[j]);
+                    raster(frame, a, b, c, t.glyph, shading, fi);
+                    b = c;
+                }
+            }
+        }
+    }
 }
 
 void tty_draw(TtyFrame frame, TtyMesh mesh, TtyView view) {
@@ -951,7 +1120,7 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
             .faces = sbuf.faces,
         };
         Camera cam = camera_for(view);
-        draw(sub_frame, mesh, cam, NULL);
+        draw_chunks(sub_frame, mesh, opts ? opts->chunks : NULL, cam, NULL);
         lights.sun = shadow ? shadow->sun : unit(lights.sun);
         Shading s = {.camera = cam, .lights = lights, .shadow = shadow, .rgb = sbuf.rgb};
         TtyVertex t0 = cam.target;
@@ -1139,7 +1308,7 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
         /* Deferred shading: rasterize depth + face IDs first (no overdraw shading),
            then shade only visible sub-samples with cached face normals. */
         Camera cam = camera_for(view);
-        draw(sub_frame, mesh, cam, NULL);
+        draw_chunks(sub_frame, mesh, opts ? opts->chunks : NULL, cam, NULL);
         lights.sun = shadow ? shadow->sun : unit(lights.sun);
         Shading s = {.camera = cam, .lights = lights, .shadow = shadow, .rgb = sbuf.rgb};
         TtyVertex t0 = cam.target;
@@ -2145,6 +2314,193 @@ TtyVertex tty_collide_move(TtyMesh mesh, TtyVertex pos, TtyVertex delta,
         if (step.y != 0.0) {
             TtyVertex ny = {cur.x, cur.y + step.y, cur.z};
             if (!sphere_hits_mesh(mesh, ny, radius)) cur = ny;
+        }
+    }
+    return cur;
+}
+
+void tty_build_chunks(TtyMesh mesh, TtyChunkGrid *grid) {
+    if (!grid || !grid->chunks || !grid->tri_indices || grid->chunk_cap == 0) return;
+    grid->chunk_count = 0;
+    if (mesh.count == 0 || mesh.count > grid->tri_cap) return;
+
+    double g_min_x = 1e30, g_min_y = 1e30, g_min_z = 1e30;
+    double g_max_x = -1e30, g_max_y = -1e30, g_max_z = -1e30;
+    for (size_t i = 0; i < mesh.count; ++i) {
+        TtyTriangle t = mesh.triangles[i];
+        TtyVertex vs[3] = {mesh.vertices[t.a], mesh.vertices[t.b], mesh.vertices[t.c]};
+        for (int k = 0; k < 3; ++k) {
+            if (vs[k].x < g_min_x) g_min_x = vs[k].x;
+            if (vs[k].y < g_min_y) g_min_y = vs[k].y;
+            if (vs[k].z < g_min_z) g_min_z = vs[k].z;
+            if (vs[k].x > g_max_x) g_max_x = vs[k].x;
+            if (vs[k].y > g_max_y) g_max_y = vs[k].y;
+            if (vs[k].z > g_max_z) g_max_z = vs[k].z;
+        }
+    }
+    double sx = g_max_x - g_min_x; if (sx < 1e-4) sx = 1.0;
+    double sy = g_max_y - g_min_y; if (sy < 1e-4) sy = 1.0;
+    double sz = g_max_z - g_min_z; if (sz < 1e-4) sz = 1.0;
+
+    /* Choose 3D chunk grid dimensions <= TTY_MAX_CHUNKS & <= grid->chunk_cap proportional to extent. */
+    unsigned cap = grid->chunk_cap;
+    if (cap > TTY_MAX_CHUNKS) cap = TTY_MAX_CHUNKS;
+    double vol = sx * sy * sz;
+    double cell = pow(vol / (double)cap, 1.0 / 3.0);
+    if (cell < 1e-4) cell = 1.0;
+    int nx = (int)(sx / cell + 0.5); if (nx < 1) nx = 1;
+    int ny = (int)(sy / cell + 0.5); if (ny < 1) ny = 1;
+    int nz = (int)(sz / cell + 0.5); if (nz < 1) nz = 1;
+    while ((unsigned)nx * (unsigned)ny * (unsigned)nz > cap) {
+        if (nx >= ny && nx >= nz && nx > 1) --nx;
+        else if (nz >= ny && nz > 1) --nz;
+        else if (ny > 1) --ny;
+        else break;
+    }
+    const unsigned n_cells = (unsigned)nx * (unsigned)ny * (unsigned)nz;
+
+    TtyChunk raw[TTY_MAX_CHUNKS];
+    for (unsigned c = 0; c < n_cells; ++c) {
+        raw[c] = (TtyChunk){1e30f, 1e30f, 1e30f, -1e30f, -1e30f, -1e30f, 0, 0};
+    }
+
+    const double inv_x = (double)nx / sx;
+    const double inv_y = (double)ny / sy;
+    const double inv_z = (double)nz / sz;
+
+    /* Pass 1: count triangles per chunk and expand each chunk's tight AABB over all 3 vertices. */
+    for (size_t i = 0; i < mesh.count; ++i) {
+        TtyTriangle t = mesh.triangles[i];
+        TtyVertex a = mesh.vertices[t.a], b = mesh.vertices[t.b], c = mesh.vertices[t.c];
+        double cx = (a.x + b.x + c.x) * (1.0 / 3.0);
+        double cy_v = (a.y + b.y + c.y) * (1.0 / 3.0);
+        double cz = (a.z + b.z + c.z) * (1.0 / 3.0);
+        int ix = (int)((cx - g_min_x) * inv_x); if (ix < 0) ix = 0; if (ix >= nx) ix = nx - 1;
+        int iy = (int)((cy_v - g_min_y) * inv_y); if (iy < 0) iy = 0; if (iy >= ny) iy = ny - 1;
+        int iz = (int)((cz - g_min_z) * inv_z); if (iz < 0) iz = 0; if (iz >= nz) iz = nz - 1;
+        unsigned cid = (unsigned)((iz * ny + iy) * nx + ix);
+        TtyChunk *ch = &raw[cid];
+        ch->count++;
+        TtyVertex vs[3] = {a, b, c};
+        for (int k = 0; k < 3; ++k) {
+            float vx = (float)vs[k].x, vy = (float)vs[k].y, vz = (float)vs[k].z;
+            if (vx < ch->min_x) ch->min_x = vx;
+            if (vy < ch->min_y) ch->min_y = vy;
+            if (vz < ch->min_z) ch->min_z = vz;
+            if (vx > ch->max_x) ch->max_x = vx;
+            if (vy > ch->max_y) ch->max_y = vy;
+            if (vz > ch->max_z) ch->max_z = vz;
+        }
+    }
+
+    /* Pack only non-empty chunks and compute prefix sums. */
+    unsigned map_id[TTY_MAX_CHUNKS];
+    unsigned cursor[TTY_MAX_CHUNKS];
+    unsigned packed = 0, offset = 0;
+    for (unsigned c = 0; c < n_cells; ++c) {
+        if (raw[c].count == 0) {
+            map_id[c] = ~0u;
+            continue;
+        }
+        raw[c].start = offset;
+        grid->chunks[packed] = raw[c];
+        cursor[packed] = offset;
+        map_id[c] = packed;
+        offset += raw[c].count;
+        ++packed;
+    }
+    grid->chunk_count = packed;
+
+    /* Pass 2: scatter triangle indices into contiguous chunk slices. */
+    for (size_t i = 0; i < mesh.count; ++i) {
+        TtyTriangle t = mesh.triangles[i];
+        TtyVertex a = mesh.vertices[t.a], b = mesh.vertices[t.b], c = mesh.vertices[t.c];
+        double cx = (a.x + b.x + c.x) * (1.0 / 3.0);
+        double cy_v = (a.y + b.y + c.y) * (1.0 / 3.0);
+        double cz = (a.z + b.z + c.z) * (1.0 / 3.0);
+        int ix = (int)((cx - g_min_x) * inv_x); if (ix < 0) ix = 0; if (ix >= nx) ix = nx - 1;
+        int iy = (int)((cy_v - g_min_y) * inv_y); if (iy < 0) iy = 0; if (iy >= ny) iy = ny - 1;
+        int iz = (int)((cz - g_min_z) * inv_z); if (iz < 0) iz = 0; if (iz >= nz) iz = nz - 1;
+        unsigned cid = (unsigned)((iz * ny + iy) * nx + ix);
+        unsigned pid = map_id[cid];
+        grid->tri_indices[cursor[pid]++] = (unsigned)i;
+    }
+}
+
+static int sphere_hits_chunks(TtyMesh mesh, const TtyChunkGrid *grid, TtyVertex p, double radius) {
+    if (!grid || grid->chunk_count == 0 || !grid->chunks || !grid->tri_indices) {
+        return sphere_hits_mesh(mesh, p, radius);
+    }
+    const double r2 = radius * radius;
+    const double px_lo = p.x - radius, px_hi = p.x + radius;
+    const double py_lo = p.y - radius, py_hi = p.y + radius;
+    const double pz_lo = p.z - radius, pz_hi = p.z + radius;
+    for (unsigned ci = 0; ci < grid->chunk_count; ++ci) {
+        const TtyChunk *ch = &grid->chunks[ci];
+        if ((double)ch->max_x < px_lo || (double)ch->min_x > px_hi ||
+            (double)ch->max_z < pz_lo || (double)ch->min_z > pz_hi ||
+            (double)ch->max_y < py_lo || (double)ch->min_y > py_hi) {
+            continue;
+        }
+        const unsigned end = ch->start + ch->count;
+        for (unsigned k = ch->start; k < end; ++k) {
+            TtyTriangle t = mesh.triangles[grid->tri_indices[k]];
+            TtyVertex a = mesh.vertices[t.a];
+            TtyVertex b = mesh.vertices[t.b];
+            TtyVertex c = mesh.vertices[t.c];
+            double max_x = fmax(a.x, fmax(b.x, c.x)); if (max_x < px_lo) continue;
+            double min_x = fmin(a.x, fmin(b.x, c.x)); if (min_x > px_hi) continue;
+            double max_z = fmax(a.z, fmax(b.z, c.z)); if (max_z < pz_lo) continue;
+            double min_z = fmin(a.z, fmin(b.z, c.z)); if (min_z > pz_hi) continue;
+            double max_y = fmax(a.y, fmax(b.y, c.y)); if (max_y < py_lo) continue;
+            double min_y = fmin(a.y, fmin(b.y, c.y)); if (min_y > py_hi) continue;
+            TtyVertex q = closest_point_tri(p, a, b, c);
+            TtyVertex d = sub(p, q);
+            if (dot(d, d) < r2) return 1;
+        }
+    }
+    return 0;
+}
+
+TtyVertex tty_collide_move_chunks(TtyMesh mesh, const TtyChunkGrid *grid,
+                                  TtyVertex pos, TtyVertex delta,
+                                  double radius, double step_height) {
+    if (!grid || grid->chunk_count == 0) {
+        return tty_collide_move(mesh, pos, delta, radius, step_height);
+    }
+    if (radius <= 0.0 || mesh.count == 0) {
+        return (TtyVertex){pos.x + delta.x, pos.y + delta.y, pos.z + delta.z};
+    }
+    double max_step = radius * 0.45;
+    double dist = sqrt(delta.x * delta.x + delta.y * delta.y + delta.z * delta.z);
+    int steps = (dist > max_step && max_step > 1e-6) ? (int)(dist / max_step) + 1 : 1;
+    if (steps > 16) steps = 16;
+    double inv = 1.0 / (double)steps;
+    TtyVertex step = {delta.x * inv, delta.y * inv, delta.z * inv};
+
+    TtyVertex cur = pos;
+    for (int s = 0; s < steps; ++s) {
+        if (step.x != 0.0) {
+            TtyVertex nx = {cur.x + step.x, cur.y, cur.z};
+            if (!sphere_hits_chunks(mesh, grid, nx, radius)) {
+                cur = nx;
+            } else if (step_height > 0.0) {
+                TtyVertex up = {cur.x + step.x, cur.y + step_height, cur.z};
+                if (!sphere_hits_chunks(mesh, grid, up, radius)) cur = up;
+            }
+        }
+        if (step.z != 0.0) {
+            TtyVertex nz = {cur.x, cur.y, cur.z + step.z};
+            if (!sphere_hits_chunks(mesh, grid, nz, radius)) {
+                cur = nz;
+            } else if (step_height > 0.0) {
+                TtyVertex up = {cur.x, cur.y + step_height, cur.z + step.z};
+                if (!sphere_hits_chunks(mesh, grid, up, radius)) cur = up;
+            }
+        }
+        if (step.y != 0.0) {
+            TtyVertex ny = {cur.x, cur.y + step.y, cur.z};
+            if (!sphere_hits_chunks(mesh, grid, ny, radius)) cur = ny;
         }
     }
     return cur;
