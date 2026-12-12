@@ -346,7 +346,40 @@ int main(void) {
         assert(f.glyphs[3 * 8 + 4] != ' ' && f.depth[3 * 8 + 4] > 0.0);
     }
 
+    /* PR-12: Typographic style manifold interpolation & strict JSON preset parser. */
+    {
+        float sw[4];
+        tty_style_weights_from_slider(-5.0f, sw);
+        assert(sw[0] == 1.0f && sw[1] == 0.0f && sw[2] == 0.0f && sw[3] == 0.0f);
+        tty_style_weights_from_slider(1.25f, sw);
+        assert(sw[0] == 0.0f && sw[1] == 0.75f && sw[2] == 0.25f && sw[3] == 0.0f);
+        tty_style_weights_from_slider(99.0f, sw);
+        assert(sw[0] == 0.0f && sw[3] == 1.0f);
+
+        TtyScenePreset p;
+        memset(&p, 0, sizeof p);
+        p.lights.ambient = 0.42;
+        const char *bad[] = {
+            "{}",
+            "{\"sky_top\": [300, 0, 0]}",
+            "{\"ambient\": -0.5}",
+            "{\"unknown_key\": 1}",
+            "{\"sun\": [1, 2]}",
+            "{\"ambient\": 0.1",
+        };
+        for (size_t i = 0; i < sizeof bad / sizeof *bad; ++i) {
+            assert(tty_parse_preset(&p, bad[i], strlen(bad[i])) == 0);
+            assert(p.lights.ambient == 0.42); /* untouched on rejection */
+        }
+
+        const char good[] =
+            "{\"name\":\"Taj Golden\",\"sun\":[-4,1,-2],\"ambient\":0.07,\"direct\":0.64,"
+            "\"sky_top\":[38,22,54],\"sky_horizon\":[186,98,52],\"style_weights\":[0.2,0.8,0,0]}";
+        assert(tty_parse_preset(&p, good, strlen(good)) == 1);
+        assert(p.post.sky_horizon.r == 186 && p.style_weights[1] > 0.79f);
+    }
+
     rendering = 0;
     assert(cells[0] == '!' && cells[65] == '!' && depths[0] == -1 && depths[65] == -1);
-    puts("PASS: depth, shared edges, clipping, bounds, sun shadows, night lamp, shape matching, FG/BG color, SSAO/fog/bloom, materials/anchoring, temporal TAA/blur, neural int8 codec, and no heap calls");
+    puts("PASS: depth, shared edges, clipping, bounds, sun shadows, night lamp, shape matching, FG/BG color, SSAO/fog/bloom, materials/anchoring, temporal TAA/blur, neural int8 codec, style manifold/presets, and no heap calls");
 }

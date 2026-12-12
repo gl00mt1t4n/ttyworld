@@ -1,6 +1,7 @@
 #include "ttyworld.h"
 #include "font_shapes.h"
 #include "ttyworld_codec.h"
+#include "ttyworld_styles.h"
 
 #include <math.h>
 #include <string.h>
@@ -281,6 +282,19 @@ void tty_solve_shapes(TtyFrame frame, TtySubBuffer sub,
     const float bg_b = bg_col.b * (1.0f / 255.0f);
     const float bg_lum = 0.299f * bg_r + 0.587f * bg_g + 0.114f * bg_b;
 
+    /* Precompute 95-entry blended style bias once per frame (O(1) overhead). */
+    float style_bias[TTY_FONT_GLYPH_COUNT];
+    const float style_str = (opts && opts->style_strength > 0.0f) ? clamp01(opts->style_strength) : 0.0f;
+    if (style_str > 0.0f) {
+        float w0 = opts->style_weights[0], w1 = opts->style_weights[1];
+        float w2 = opts->style_weights[2], w3 = opts->style_weights[3];
+        for (int gi = 0; gi < TTY_FONT_GLYPH_COUNT; ++gi) {
+            float b = w0 * tty_style_bias[0][gi] + w1 * tty_style_bias[1][gi]
+                    + w2 * tty_style_bias[2][gi] + w3 * tty_style_bias[3][gi];
+            style_bias[gi] = b * style_str;
+        }
+    }
+
     for (int cy = 0; cy < height; ++cy) {
         const int base_sy = cy * TTY_SUB_Y;
         for (int cx = 0; cx < width; ++cx) {
@@ -512,6 +526,11 @@ void tty_solve_shapes(TtyFrame frame, TtySubBuffer sub,
                 if (crease && edge_strength > 0.0f && sh->aniso > 0.45f) {
                     float align = abs_f(etx * sh->tx + ety * sh->ty);
                     err *= (1.0f - 0.18f * edge_strength * sh->aniso * align * align);
+                }
+                if (style_str > 0.0f) {
+                    float mult = 1.0f - 0.45f * style_bias[gi];
+                    if (mult < 0.25f) mult = 0.25f;
+                    err *= mult;
                 }
                 if (err < top_err[TOP_K - 1]) {
                     int pos = TOP_K - 1;
@@ -1143,4 +1162,210 @@ void tty_temporal(TtyFrame frame, TtyView view, TtyRGB *fg_rgb, TtyRGB *bg_rgb,
     hist->prev_view = view;
     hist->prev_width = width;
     hist->prev_height = height;
+}
+
+void tty_style_weights_from_slider(float slider, float out[4]) {
+    if (!out) return;
+    if (!isfinite((double)slider) || slider <= 0.0f) {
+        out[0] = 1.0f; out[1] = 0.0f; out[2] = 0.0f; out[3] = 0.0f;
+        return;
+    }
+    if (slider >= 3.0f) {
+        out[0] = 0.0f; out[1] = 0.0f; out[2] = 0.0f; out[3] = 1.0f;
+        return;
+    }
+    int idx = (int)slider;
+    if (idx < 0) idx = 0;
+    if (idx > 2) idx = 2;
+    float frac = slider - (float)idx;
+    out[0] = out[1] = out[2] = out[3] = 0.0f;
+    out[idx] = 1.0f - frac;
+    out[idx + 1] = frac;
+}
+
+/* Minimal strict zero-allocation JSON parser for TtyScenePreset (PR-12). */
+typedef struct { const char *p, *end; } JCursor;
+
+static void j_ws(JCursor *c) {
+    while (c->p < c->end && (*c->p == ' ' || *c->p == '\t' || *c->p == '\r' || *c->p == '\n'))
+        ++c->p;
+}
+
+static int j_char(JCursor *c, char ch) {
+    j_ws(c);
+    if (c->p < c->end && *c->p == ch) { ++c->p; return 1; }
+    return 0;
+}
+
+static int j_string(JCursor *c, const char **start, size_t *len) {
+    if (!j_char(c, '"')) return 0;
+    const char *s = c->p;
+    while (c->p < c->end && *c->p != '"') {
+        if (*c->p == '\\') {
+            ++c->p;
+            if (c->p >= c->end) return 0;
+        }
+        if ((unsigned char)*c->p < 0x20) return 0;
+        ++c->p;
+    }
+    if (c->p >= c->end || *c->p != '"') return 0;
+    *start = s;
+    *len = (size_t)(c->p - s);
+    ++c->p;
+    return 1;
+}
+
+static int j_key_eq(const char *s, size_t len, const char *lit) {
+    size_t i = 0;
+    while (i < len && lit[i] && s[i] == lit[i]) ++i;
+    return i == len && lit[i] == '\0';
+}
+
+static int j_number(JCursor *c, double *out) {
+    j_ws(c);
+    if (c->p >= c->end) return 0;
+    int neg = 0, digits = 0;
+    if (*c->p == '-') { neg = 1; ++c->p; }
+    double val = 0.0;
+    while (c->p < c->end && *c->p >= '0' && *c->p <= '9') {
+        val = val * 10.0 + (*c->p++ - '0');
+        ++digits;
+    }
+    if (c->p < c->end && *c->p == '.') {
+        ++c->p;
+        double place = 0.1;
+        int fdig = 0;
+        while (c->p < c->end && *c->p >= '0' && *c->p <= '9') {
+            val += place * (*c->p++ - '0');
+            place *= 0.1;
+            ++fdig;
+        }
+        if (!fdig) return 0;
+        digits += fdig;
+    }
+    if (!digits) return 0;
+    if (c->p < c->end && (*c->p == 'e' || *c->p == 'E')) {
+        ++c->p;
+        int esign = 1, exp = 0, edig = 0;
+        if (c->p < c->end && (*c->p == '+' || *c->p == '-')) esign = (*c->p++ == '-') ? -1 : 1;
+        while (c->p < c->end && *c->p >= '0' && *c->p <= '9') {
+            exp = exp * 10 + (*c->p++ - '0');
+            if (exp > 100) return 0;
+            ++edig;
+        }
+        if (!edig) return 0;
+        val *= pow(10.0, (double)(esign * exp));
+    }
+    if (!isfinite(val) || val > 1e6) return 0;
+    *out = neg ? -val : val;
+    return 1;
+}
+
+static int j_num_array(JCursor *c, double *arr, int n) {
+    if (!j_char(c, '[')) return 0;
+    for (int i = 0; i < n; ++i) {
+        if (i > 0 && !j_char(c, ',')) return 0;
+        if (!j_number(c, &arr[i])) return 0;
+    }
+    return j_char(c, ']');
+}
+
+static int j_rgb(JCursor *c, TtyRGB *rgb) {
+    double v[3];
+    if (!j_num_array(c, v, 3)) return 0;
+    for (int i = 0; i < 3; ++i) {
+        if (v[i] < 0.0 || v[i] > 255.0) return 0;
+    }
+    *rgb = (TtyRGB){(unsigned char)(v[0] + 0.5), (unsigned char)(v[1] + 0.5), (unsigned char)(v[2] + 0.5)};
+    return 1;
+}
+
+int tty_parse_preset(TtyScenePreset *out, const char *json, size_t size) {
+    if (!out || !json || size == 0 || size > 65536) return 0;
+    JCursor c = {json, json + size};
+    if (!j_char(&c, '{')) return 0;
+
+    TtyScenePreset tmp;
+    memset(&tmp, 0, sizeof tmp);
+    tmp.lights = (TtyLights){.sun = {-2.5, 3.2, -1.8}, .ambient = 0.06, .direct = 0.60};
+    tmp.post = (TtyPostOptions){
+        .enable_ssao = 1, .enable_fog = 1, .enable_bloom = 1,
+        .ssao_strength = 0.52f, .ssao_radius = 0.45f,
+        .fog_start = 3.0f, .fog_end = 16.0f,
+        .sky_top = {12, 26, 52}, .sky_horizon = {62, 92, 128},
+        .bloom_threshold = 0.68f, .bloom_intensity = 0.45f,
+    };
+    tmp.style_weights[0] = 0.25f; tmp.style_weights[1] = 0.25f;
+    tmp.style_weights[2] = 0.25f; tmp.style_weights[3] = 0.25f;
+    tmp.style_strength = 0.65f;
+
+    int seen_any = 0;
+    j_ws(&c);
+    if (c.p < c.end && *c.p == '}') return 0; /* reject empty object */
+
+    for (;;) {
+        const char *ks; size_t kl;
+        if (!j_string(&c, &ks, &kl)) return 0;
+        if (!j_char(&c, ':')) return 0;
+        seen_any = 1;
+
+        double v, arr3[3], arr4[4];
+        if (j_key_eq(ks, kl, "name")) {
+            const char *ns; size_t nl;
+            if (!j_string(&c, &ns, &nl)) return 0;
+        } else if (j_key_eq(ks, kl, "sun")) {
+            if (!j_num_array(&c, arr3, 3)) return 0;
+            tmp.lights.sun = (TtyVertex){arr3[0], arr3[1], arr3[2]};
+        } else if (j_key_eq(ks, kl, "lamp")) {
+            if (!j_num_array(&c, arr3, 3)) return 0;
+            tmp.lights.lamp = (TtyVertex){arr3[0], arr3[1], arr3[2]};
+        } else if (j_key_eq(ks, kl, "ambient")) {
+            if (!j_number(&c, &v) || v < 0.0 || v > 2.0) return 0;
+            tmp.lights.ambient = v;
+        } else if (j_key_eq(ks, kl, "direct")) {
+            if (!j_number(&c, &v) || v < 0.0 || v > 2.0) return 0;
+            tmp.lights.direct = v;
+        } else if (j_key_eq(ks, kl, "lamp_power")) {
+            if (!j_number(&c, &v) || v < 0.0 || v > 100.0) return 0;
+            tmp.lights.lamp_power = v;
+        } else if (j_key_eq(ks, kl, "sky_top")) {
+            if (!j_rgb(&c, &tmp.post.sky_top)) return 0;
+        } else if (j_key_eq(ks, kl, "sky_horizon")) {
+            if (!j_rgb(&c, &tmp.post.sky_horizon)) return 0;
+        } else if (j_key_eq(ks, kl, "fog_start")) {
+            if (!j_number(&c, &v) || v < 0.0) return 0;
+            tmp.post.fog_start = (float)v;
+        } else if (j_key_eq(ks, kl, "fog_end")) {
+            if (!j_number(&c, &v) || v <= 0.0) return 0;
+            tmp.post.fog_end = (float)v;
+        } else if (j_key_eq(ks, kl, "bloom_threshold")) {
+            if (!j_number(&c, &v) || v < 0.0 || v > 1.0) return 0;
+            tmp.post.bloom_threshold = (float)v;
+        } else if (j_key_eq(ks, kl, "bloom_intensity")) {
+            if (!j_number(&c, &v) || v < 0.0 || v > 4.0) return 0;
+            tmp.post.bloom_intensity = (float)v;
+        } else if (j_key_eq(ks, kl, "sky_stars")) {
+            if (!j_number(&c, &v) || (v != 0.0 && v != 1.0)) return 0;
+            tmp.post.sky_stars = (int)v;
+        } else if (j_key_eq(ks, kl, "style_weights")) {
+            if (!j_num_array(&c, arr4, 4)) return 0;
+            double sum = 0.0;
+            for (int i = 0; i < 4; ++i) {
+                if (arr4[i] < 0.0 || arr4[i] > 1.0) return 0;
+                sum += arr4[i];
+            }
+            if (sum <= 1e-6) return 0;
+            for (int i = 0; i < 4; ++i) tmp.style_weights[i] = (float)(arr4[i] / sum);
+        } else {
+            return 0; /* reject unknown keys cleanly */
+        }
+
+        if (j_char(&c, ',')) continue;
+        if (j_char(&c, '}')) break;
+        return 0;
+    }
+    j_ws(&c);
+    if (c.p != c.end || !seen_any) return 0;
+    *out = tmp;
+    return 1;
 }

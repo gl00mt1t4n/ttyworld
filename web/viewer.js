@@ -11,6 +11,9 @@ const modeSelect = document.querySelector('#mode');
 const codecSelect = document.querySelector('#codec');
 const densitySelect = document.querySelector('#density');
 const presetSelect = document.querySelector('#preset');
+const vibeSelect = document.querySelector('#vibe');
+const styleSlider = document.querySelector('#style');
+const styleMixSlider = document.querySelector('#styleMix');
 const atmoCheck = document.querySelector('#atmo');
 const anchorCheck = document.querySelector('#anchor');
 const taaCheck = document.querySelector('#taa');
@@ -24,6 +27,8 @@ let atmoEnabled = atmoCheck ? atmoCheck.checked : true;
 let anchorEnabled = anchorCheck ? anchorCheck.checked : true;
 let taaEnabled = taaCheck ? taaCheck.checked : true;
 let useNeural = Number(codecSelect?.value) || 0;
+let stylePos = Number(styleSlider?.value) || 0;
+let styleMix = Number(styleMixSlider?.value) || 0;
 let floor;
 
 const probe = globalThis.ttyworldProbe;
@@ -119,7 +124,7 @@ function draw(time) {
     wasm.render_shaped(cols, rows, cellW / cellH, yaw, pitch, distance, x, y, z,
                        timePreset, Number(atmoEnabled), 1, 1,
                        Number(anchorEnabled), (time || performance.now()) * 0.001,
-                       Number(taaEnabled), useNeural);
+                       Number(taaEnabled), useNeural, stylePos, styleMix);
     const buf = wasm.memory.buffer;
     const count = cols * rows;
     const glyphs = new Uint8Array(buf, wasm.glyphs_ptr(), count);
@@ -290,6 +295,37 @@ try {
   codecSelect?.addEventListener('change', () => {
     useNeural = Number(codecSelect.value) || 0;
     redraw();
+  });
+  styleSlider?.addEventListener('input', () => {
+    stylePos = Number(styleSlider.value) || 0;
+    if (styleMix === 0 && styleMixSlider) {
+      styleMix = 0.7;
+      styleMixSlider.value = '0.7';
+    }
+    redraw();
+  });
+  styleMixSlider?.addEventListener('input', () => {
+    styleMix = Number(styleMixSlider.value) || 0;
+    redraw();
+  });
+  vibeSelect?.addEventListener('change', async () => {
+    const v = vibeSelect.value;
+    if (!v) {
+      wasm.clear_preset();
+      redraw();
+      return;
+    }
+    try {
+      const res = await fetch(`presets/${v}.json`);
+      if (!res.ok) throw new Error(`Preset HTTP ${res.status}`);
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      new Uint8Array(wasm.memory.buffer, wasm.input_ptr(), bytes.length).set(bytes);
+      if (!wasm.load_preset(bytes.length)) throw new Error('Invalid preset JSON');
+      status.textContent = `Applied vibe: ${vibeSelect.selectedOptions[0].text}`;
+      redraw();
+    } catch (err) {
+      status.textContent = err.message;
+    }
   });
   file.addEventListener('change', () => {
     if (file.files.length) choose('local', file.files[0]);

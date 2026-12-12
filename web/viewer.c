@@ -32,6 +32,8 @@ static TtyTemporalHistory temporal_hist = {
     .prev_width = 0,
     .prev_height = 0,
 };
+static TtyScenePreset active_preset;
+static int has_preset;
 static double shadow_depth[128 * 128];
 static ObjMesh models[2];
 static double model_extent[2] = {7.0, 7.0};
@@ -100,13 +102,27 @@ EXPORT(render) void render(int width, int height, double aspect, double yaw, dou
     tty_draw(frame, current(), view);
 }
 
+EXPORT(load_preset) int load_preset(size_t bytes) {
+    if (bytes > sizeof input) return 0;
+    if (!tty_parse_preset(&active_preset, input, bytes)) return 0;
+    has_preset = 1;
+    shadow_version = 0;
+    return 1;
+}
+
+EXPORT(clear_preset) void clear_preset(void) {
+    has_preset = 0;
+    shadow_version = 0;
+}
+
 EXPORT(render_shaped) void render_shaped(int cols, int rows, double aspect,
                                          double yaw, double pitch, double distance,
                                          double x, double y, double z,
                                          int preset, int atmo,
                                          int dual_color, int crease_boost,
                                          int world_anchor, double time_phase,
-                                         int taa_enabled, int use_neural) {
+                                         int taa_enabled, int use_neural,
+                                         double style_slider, double style_strength) {
     if (cols <= 0 || rows <= 0 || cols > out_cells / rows || !(aspect > 0)) return;
     if (cols * TTY_SUB_X > cells / (rows * TTY_SUB_Y)) return;
     TtyMesh mesh = current();
@@ -114,10 +130,13 @@ EXPORT(render_shaped) void render_shaped(int cols, int rows, double aspect,
                       .glyphs = out_glyphs, .depth = out_depth, .faces = NULL};
     TtyView view = {yaw, pitch, distance, {x, y, z}};
 
-    /* preset: 0=day, 1=sunset (golden hour), 2=night */
+    /* preset: 0=day, 1=sunset (golden hour), 2=night; overridden when VLM preset loaded */
     double sun_x = -2.5, sun_y = 3.2, sun_z = -1.8;
     TtyLights lights = {.sun = {sun_x, sun_y, sun_z}, .ambient = 0.06, .direct = 0.60};
-    if (preset == 1) {
+    if (has_preset) {
+        lights = active_preset.lights;
+        sun_x = lights.sun.x; sun_y = lights.sun.y; sun_z = lights.sun.z;
+    } else if (preset == 1) {
         sun_x = -4.0; sun_y = 1.05; sun_z = -2.2;
         lights = (TtyLights){.sun = {sun_x, sun_y, sun_z}, .ambient = 0.05, .direct = 0.56,
                              .lamp = {0.0, 0.8, 0.0}, .lamp_power = 0.8};
@@ -148,31 +167,44 @@ EXPORT(render_shaped) void render_shaped(int cols, int rows, double aspect,
         .world_anchor = world_anchor,
         .time_phase = (float)time_phase,
         .use_neural = use_neural,
+        .style_strength = (float)style_strength,
     };
+    if (has_preset && style_strength <= 0.0) {
+        for (int k = 0; k < 4; ++k) opts.style_weights[k] = active_preset.style_weights[k];
+        opts.style_strength = active_preset.style_strength;
+    } else {
+        tty_style_weights_from_slider((float)style_slider, opts.style_weights);
+    }
     tty_render_shaped(frame, mesh, view, lights, sun_ptr, sub, out_fg,
                       dual_color ? out_bg : NULL, &opts);
 
     if (atmo) {
         float ext = (float)model_extent[active];
         TtyPostBuffer pbuf = {bloom_r, bloom_g, bloom_b};
-        TtyPostOptions popts = {
-            .enable_ssao = 1,
-            .enable_fog = 1,
-            .enable_bloom = 1,
-            .ssao_strength = 0.52f,
-            .ssao_radius = ext * 0.08f > 0.25f ? ext * 0.08f : 0.25f,
-            .fog_start = ext * 0.65f,
-            .fog_end = ext * 4.5f,
-            .sky_top = preset == 2 ? (TtyRGB){4, 8, 22}
-                     : preset == 1 ? (TtyRGB){34, 22, 48}
-                                   : (TtyRGB){12, 26, 52},
-            .sky_horizon = preset == 2 ? (TtyRGB){14, 22, 46}
-                         : preset == 1 ? (TtyRGB){142, 76, 48}
-                                       : (TtyRGB){62, 92, 128},
-            .sky_stars = (preset == 2),
-            .bloom_threshold = preset == 2 ? 0.48f : 0.68f,
-            .bloom_intensity = preset == 2 ? 0.80f : 0.45f,
-        };
+        TtyPostOptions popts;
+        if (has_preset) {
+            popts = active_preset.post;
+            popts.ssao_radius = ext * 0.08f > 0.25f ? ext * 0.08f : 0.25f;
+        } else {
+            popts = (TtyPostOptions){
+                .enable_ssao = 1,
+                .enable_fog = 1,
+                .enable_bloom = 1,
+                .ssao_strength = 0.52f,
+                .ssao_radius = ext * 0.08f > 0.25f ? ext * 0.08f : 0.25f,
+                .fog_start = ext * 0.65f,
+                .fog_end = ext * 4.5f,
+                .sky_top = preset == 2 ? (TtyRGB){4, 8, 22}
+                         : preset == 1 ? (TtyRGB){34, 22, 48}
+                                       : (TtyRGB){12, 26, 52},
+                .sky_horizon = preset == 2 ? (TtyRGB){14, 22, 46}
+                             : preset == 1 ? (TtyRGB){142, 76, 48}
+                                           : (TtyRGB){62, 92, 128},
+                .sky_stars = (preset == 2),
+                .bloom_threshold = preset == 2 ? 0.48f : 0.68f,
+                .bloom_intensity = preset == 2 ? 0.80f : 0.45f,
+            };
+        }
         tty_postprocess(frame, out_fg, dual_color ? out_bg : NULL, pbuf, &popts);
     }
 

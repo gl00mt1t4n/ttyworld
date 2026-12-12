@@ -76,6 +76,8 @@ typedef struct {
     int world_anchor; /* 1: triplanar world-space anchored glyphs & material grammars (PR-9). */
     float time_phase; /* Optional animation phase in seconds (e.g. water ripples). */
     int use_neural;   /* 1: quantized int8 perceptual glyph codec (PR-11). */
+    float style_weights[4]; /* PR-12: Blueprint, Painterly, Cyberpunk, Roguelike weights. */
+    float style_strength;   /* PR-12: Style bias strength [0, 1] (0 = neutral). */
 } TtyShapeOptions;
 
 /* Deterministic triplanar world-space hash with distance-based power-of-2 LOD. */
@@ -146,5 +148,21 @@ typedef struct {
    Updates hist with the stabilized current frame. Zero steady-state allocations. */
 void tty_temporal(TtyFrame frame, TtyView view, TtyRGB *fg_rgb, TtyRGB *bg_rgb,
                   TtyTemporalHistory *hist, const TtyTemporalOptions *opts);
+
+/* Typographic style manifold & VLM art-director presets (PR-12). */
+typedef struct {
+    TtyLights lights;
+    TtyPostOptions post;
+    float style_weights[4];
+    float style_strength;
+} TtyScenePreset;
+
+/* Map a continuous slider in [0, 3] to bounded normalized weights for the 4 styles:
+   0: Blueprint, 1: Painterly, 2: Cyberpunk, 3: Roguelike. */
+void tty_style_weights_from_slider(float slider, float out[4]);
+
+/* Parse a JSON scene preset strictly with zero heap allocations.
+   Returns 1 on success; returns 0 on malformed/out-of-range input leaving *out unchanged. */
+int tty_parse_preset(TtyScenePreset *out, const char *json, size_t size);
 
 #endif
