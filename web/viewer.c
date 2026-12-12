@@ -222,9 +222,9 @@ EXPORT(render_shaped) void render_shaped(int cols, int rows, double aspect,
 
     if (taa_enabled) {
         TtyTemporalOptions topts = {
-            .hysteresis = 0.32f,
-            .color_blend = 0.30f,
-            .motion_thresh = 3.0f,
+            .hysteresis = 0.58f,
+            .color_blend = 0.42f,
+            .motion_thresh = 3.2f,
             .enable_blur = 1,
         };
         tty_temporal(frame, view, out_fg, dual_color ? out_bg : NULL, &temporal_hist, &topts);

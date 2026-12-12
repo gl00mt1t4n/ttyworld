@@ -165,7 +165,7 @@ int main(void) {
         for (int k = 0; k < 8; ++k) { sub_d[k] = 1.0; sub_c[k] = bright; }
         tty_solve_shapes(cell, sub, fg1, bg1, &opts);
         assert(g1[0] != ' ' && g1[0] != '_' && g1[0] != corner_g);
-        assert(fg1[0].r >= 235 && bg1[0].r >= 170);
+        assert(fg1[0].r >= 235 && bg1[0].r >= 110 && bg1[0].r < fg1[0].r);
 
         /* 6. Full 3D tty_render_shaped on 8x8 frame with zero heap allocations. */
         double s_depth[8 * TTY_SUB_X * 8 * TTY_SUB_Y];

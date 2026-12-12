@@ -435,17 +435,42 @@ void tty_solve_shapes(TtyFrame frame, TtySubBuffer sub,
 
             /* Fast path: uniform interior surface with no edge discontinuity.
                Use a 0.08 tolerance so subtle flat-face shading gradients stay on
-               the clean symmetric ramp instead of boiling into asymmetric letters. */
+               a clean tonal ramp instead of boiling into asymmetric letters. */
             if (occ == 8 && max_diff < 0.08f && edge_strength == 0.0f) {
                 const float mr = sum_r * 0.125f;
                 const float mg = sum_g * 0.125f;
                 const float mb = sum_b * 0.125f;
                 const float ml = sum_l * 0.125f;
-                int ri = (int)(clamp01(ml) * 63.0f + 0.5f);
-                if (frame.glyphs) frame.glyphs[idx] = tty_font_density_ramp[ri];
+                char g_out;
+                float bg_scale = 0.58f; /* crisp ink contrast so ASCII pops */
+                if (style_str > 0.15f) {
+                    /* Pick dominant style's curated full-frame interior ramp. */
+                    static const char *const style_ramps[4] = {
+                        " .'`:-=+|<>/\\+#",    /* 0: Blueprint */
+                        " `.',:;~-=+*oO#%@",   /* 1: Painterly */
+                        " .:;!|/\\=[]{}#$%@",  /* 2: Cyberpunk */
+                        " .,:;~^*+oO#&%@",     /* 3: Roguelike */
+                    };
+                    static const int style_lens[4] = {15, 17, 17, 15};
+                    static const float style_bg[4] = {0.38f, 0.72f, 0.42f, 0.35f};
+                    int dom = 0;
+                    for (int s = 1; s < 4; ++s) {
+                        if (opts->style_weights[s] > opts->style_weights[dom]) dom = s;
+                    }
+                    int len = style_lens[dom];
+                    int ri = 1 + (int)(clamp01(ml) * (float)(len - 2) + 0.5f);
+                    if (ri < 1) ri = 1;
+                    if (ri >= len) ri = len - 1;
+                    g_out = style_ramps[dom][ri];
+                    bg_scale = 0.58f * (1.0f - style_str) + style_bg[dom] * style_str;
+                } else {
+                    int ri = (int)(clamp01(ml) * 63.0f + 0.5f);
+                    g_out = tty_font_density_ramp[ri];
+                }
+                if (frame.glyphs) frame.glyphs[idx] = g_out;
                 if (fg_rgb) fg_rgb[idx] = to_rgb(mr, mg, mb);
                 if (bg_rgb) {
-                    bg_rgb[idx] = dual ? to_rgb(mr * 0.84f, mg * 0.84f, mb * 0.84f) : bg_col;
+                    bg_rgb[idx] = dual ? to_rgb(mr * bg_scale, mg * bg_scale, mb * bg_scale) : row_bg;
                 }
                 continue;
             }
@@ -784,25 +809,49 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
                 unsigned mat = mesh.triangles[face].material;
 
                 if (mat > TTY_MAT_DEFAULT && mat <= TTY_MAT_ATMO) {
-                    const char *alpha = mat_alphabets[mat];
-                    int len = mat_lengths[mat];
+                    /* When an explicit Style Mix is active (> 0.35), let the user's
+                       chosen typographic style drive stone interiors instead of locking
+                       everything to the 7-char stone list. */
+                    int use_style_over_stone = (mat == TTY_MAT_STONE && opts->style_strength > 0.35f);
                     float lum = 0.5f;
                     if (fg_rgb) {
                         TtyRGB c = fg_rgb[idx];
                         lum = (0.299f * c.r + 0.587f * c.g + 0.114f * c.b) * (1.0f / 255.0f);
                     }
-                    int gi;
-                    if (mat == TTY_MAT_WATER) {
-                        gi = (int)((h + (unsigned)water_step) % (unsigned)len);
-                    } else {
-                        int base_i = (int)(clamp01(lum) * (float)(len - 1) + 0.5f);
-                        int jitter = (int)(h % 3u) - 1;
-                        gi = base_i + jitter;
-                        if (gi < 0) gi = 0;
-                        if (gi >= len) gi = len - 1;
-                    }
-                    if (cell_occ == 8) {
-                        frame.glyphs[idx] = alpha[gi];
+                    if (cell_occ == 8 && !use_style_over_stone) {
+                        if (mat == TTY_MAT_STONE) {
+                            /* Surface-orientation-aware rich architectural masonry:
+                               vertical walls -> vertical strokes, flat ledges -> horizontal,
+                               curved domes/arches -> smooth tonal ramp. */
+                            double any = fabs(cached_n.y);
+                            const char *ramp;
+                            int rlen;
+                            if (any > 0.78) {
+                                ramp = "._-~==+*#"; rlen = 9;
+                            } else if (any < 0.35) {
+                                ramp = "':!|;+=[]#H"; rlen = 11;
+                            } else {
+                                ramp = ".'`:;~-+*oO#%@"; rlen = 14;
+                            }
+                            int gi = (int)(clamp01(lum) * (float)(rlen - 1) + 0.5f);
+                            if (gi < 0) gi = 0;
+                            if (gi >= rlen) gi = rlen - 1;
+                            frame.glyphs[idx] = ramp[gi];
+                        } else {
+                            const char *alpha = mat_alphabets[mat];
+                            int len = mat_lengths[mat];
+                            int gi;
+                            if (mat == TTY_MAT_WATER) {
+                                gi = (int)((h + (unsigned)water_step) % (unsigned)len);
+                            } else {
+                                int base_i = (int)(clamp01(lum) * (float)(len - 1) + 0.5f);
+                                int jitter = (int)(h % 3u) - 1;
+                                gi = base_i + jitter;
+                                if (gi < 0) gi = 0;
+                                if (gi >= len) gi = len - 1;
+                            }
+                            frame.glyphs[idx] = alpha[gi];
+                        }
                     }
                     if (fg_rgb) {
                         TtyRGB tint = mat_tints[mat];
@@ -821,21 +870,6 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
                             (unsigned char)((c.g * 3u + (c.g * tint.g) / 255u) >> 2),
                             (unsigned char)((c.b * 3u + (c.b * tint.b) / 255u) >> 2),
                         };
-                    }
-                } else {
-                    /* World-space anchored subtle texture grain on uniform interior cells. */
-                    char g = frame.glyphs[idx];
-                    if (g == ':' || g == '-' || g == '=' || g == '+' || g == '*' || g == '#' || g == '%') {
-                        static const char grain[] = ":-=+*#%";
-                        int pos = 0;
-                        for (int k = 0; k < 7; ++k) {
-                            if (grain[k] == g) { pos = k; break; }
-                        }
-                        int delta = (int)(h & 3u) == 0 ? -1 : ((int)(h & 3u) == 3 ? 1 : 0);
-                        pos += delta;
-                        if (pos < 0) pos = 0;
-                        if (pos > 6) pos = 6;
-                        frame.glyphs[idx] = grain[pos];
                     }
                 }
             }
@@ -1141,7 +1175,7 @@ void tty_temporal(TtyFrame frame, TtyView view, TtyRGB *fg_rgb, TtyRGB *bg_rgb,
 
                 /* Reject disoccluded / mismatched depth surfaces. */
                 const double max_d = pd > pinv_z ? pd : pinv_z;
-                if (fabs(pd - pinv_z) > 0.12 * max_d) continue;
+                if (fabs(pd - pinv_z) > 0.18 * max_d) continue;
 
                 const char pg = hist->prev_glyphs[pidx];
                 const char cg = frame.glyphs[idx];

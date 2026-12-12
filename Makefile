@@ -4,12 +4,12 @@ LDLIBS += -lm
 .PHONY: all test web serve bench-browser smoke-browser clean
 all: ttyworld
 
-ttyworld: ttyworld.o demo.o bench.o mesh.o
+ttyworld: ttyworld.o demo.o bench.o mesh.o term_live.o
 	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
 
 ttyworld.o: font_shapes.h ttyworld_codec.h ttyworld_styles.h
 test_renderer.o: ttyworld_codec.h
-ttyworld.o demo.o bench.o test_renderer.o: ttyworld.h
+ttyworld.o demo.o bench.o test_renderer.o term_live.o: ttyworld.h
 
 test_renderer: ttyworld.o test_renderer.o
 	$(CC) $(LDFLAGS) $^ -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc $(LDLIBS) -o $@

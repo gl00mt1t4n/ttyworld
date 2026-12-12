@@ -1,0 +1,256 @@
+#define _POSIX_C_SOURCE 200809L
+#include "ttyworld.h"
+
+#include <math.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <termios.h>
+#include <time.h>
+#include <unistd.h>
+
+static volatile sig_atomic_t stop_live = 0;
+
+static void on_sig(int sig) {
+    (void)sig;
+    stop_live = 1;
+}
+
+static double mono_sec(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (double)t.tv_sec + 1e-9 * (double)t.tv_nsec;
+}
+
+static void sleep_ms(int ms) {
+    struct timespec req = {ms / 1000, (long)(ms % 1000) * 1000000L};
+    nanosleep(&req, NULL);
+}
+
+int run_terminal_live(TtyMesh mesh, const char *label, double model_extent) {
+    enum { MAX_W = 240, MAX_H = 120, MAX_CELLS = MAX_W * MAX_H };
+    enum { MAX_SUB = MAX_CELLS * TTY_SUB_X * TTY_SUB_Y };
+
+    char *glyphs = malloc(MAX_CELLS);
+    double *depth = malloc(MAX_CELLS * sizeof *depth);
+    TtyRGB *fg = malloc(MAX_CELLS * sizeof *fg);
+    TtyRGB *bg = malloc(MAX_CELLS * sizeof *bg);
+    double *sub_d = malloc(MAX_SUB * sizeof *sub_d);
+    unsigned *sub_f = malloc(MAX_SUB * sizeof *sub_f);
+    TtyRGB *sub_c = malloc(MAX_SUB * sizeof *sub_c);
+    float *br = malloc(MAX_CELLS * sizeof *br);
+    float *bgc = malloc(MAX_CELLS * sizeof *bgc);
+    float *bb = malloc(MAX_CELLS * sizeof *bb);
+    char *prev_g = malloc(MAX_CELLS);
+    double *prev_d = malloc(MAX_CELLS * sizeof *prev_d);
+    TtyRGB *prev_fg = malloc(MAX_CELLS * sizeof *prev_fg);
+    TtyRGB *prev_bg = malloc(MAX_CELLS * sizeof *prev_bg);
+    double *shadow_d = malloc(128 * 128 * sizeof *shadow_d);
+    size_t out_cap = (size_t)MAX_CELLS * 48 + 4096;
+    char *out_buf = malloc(out_cap);
+
+    if (!glyphs || !depth || !fg || !bg || !sub_d || !sub_f || !sub_c ||
+        !br || !bgc || !bb || !prev_g || !prev_d || !prev_fg || !prev_bg ||
+        !shadow_d || !out_buf) {
+        fprintf(stderr, "ttyworld --live: out of memory\n");
+        free(glyphs); free(depth); free(fg); free(bg);
+        free(sub_d); free(sub_f); free(sub_c);
+        free(br); free(bgc); free(bb);
+        free(prev_g); free(prev_d); free(prev_fg); free(prev_bg);
+        free(shadow_d); free(out_buf);
+        return 1;
+    }
+
+    struct termios orig_term;
+    int is_tty = isatty(STDIN_FILENO);
+    if (is_tty && tcgetattr(STDIN_FILENO, &orig_term) == 0) {
+        struct termios raw = orig_term;
+        raw.c_lflag &= ~(tcflag_t)(ICANON | ECHO);
+        raw.c_cc[VMIN] = 0;
+        raw.c_cc[VTIME] = 0;
+        tcsetattr(STDIN_FILENO, TCSANOW, &raw);
+    }
+
+    signal(SIGINT, on_sig);
+    signal(SIGTERM, on_sig);
+    fputs("\033[?1049h\033[?25l\033[2J", stdout);
+    fflush(stdout);
+
+    TtyView view = {.yaw = -0.34, .pitch = -0.15, .distance = model_extent * 1.45, .target = {0, 0, 0}};
+    int preset = 0;      /* 0: Day, 1: Sunset, 2: Night */
+    int style_mode = 0;  /* 0: Neutral, 1: Blueprint, 2: Painterly, 3: Cyberpunk, 4: Roguelike */
+    int use_neural = 0;
+    int taa_on = 1;
+    int atmo_on = 1;
+    int auto_orbit = 1;
+    int shadow_dirty = 1;
+    TtySunPass cached_sun;
+    memset(&cached_sun, 0, sizeof cached_sun);
+
+    TtyTemporalHistory hist = {
+        .prev_glyphs = prev_g, .prev_depth = prev_d,
+        .prev_fg = prev_fg, .prev_bg = prev_bg,
+    };
+
+    static const char *const preset_names[3] = {"Day", "Sunset", "Night"};
+    static const char *const style_names[5] = {"Neutral", "Blueprint", "Painterly", "Cyberpunk", "Roguelike"};
+
+    double t_start = mono_sec();
+    double last_t = t_start;
+    double fps = 0.0;
+
+    while (!stop_live) {
+        double now = mono_sec();
+        double dt = now - last_t;
+        if (dt > 0.1) dt = 0.1;
+        last_t = now;
+        if (dt > 1e-4) fps = fps * 0.85 + (1.0 / dt) * 0.15;
+
+        /* Non-blocking keyboard input */
+        if (is_tty) {
+            unsigned char kbuf[32];
+            ssize_t n = read(STDIN_FILENO, kbuf, sizeof kbuf);
+            for (ssize_t i = 0; i < n; ++i) {
+                unsigned char c = kbuf[i];
+                if (c == 'q' || c == 'Q' || c == 3) { stop_live = 1; break; }
+                if (c == 27 && i + 2 < n && kbuf[i + 1] == '[') {
+                    unsigned char arrow = kbuf[i + 2];
+                    i += 2;
+                    auto_orbit = 0;
+                    if (arrow == 'D') view.yaw += 0.08;
+                    else if (arrow == 'C') view.yaw -= 0.08;
+                    else if (arrow == 'A') view.pitch -= 0.06;
+                    else if (arrow == 'B') view.pitch += 0.06;
+                } else if (c == 27) {
+                    stop_live = 1; break;
+                } else if (c == 'a' || c == 'A') { auto_orbit = 0; view.yaw += 0.08; }
+                else if (c == 'd' || c == 'D') { auto_orbit = 0; view.yaw -= 0.08; }
+                else if (c == 'w' || c == 'W') { view.distance *= 0.92; if (view.distance < 0.6) view.distance = 0.6; }
+                else if (c == 's' || c == 'S') { view.distance *= 1.09; if (view.distance > 120.0) view.distance = 120.0; }
+                else if (c == ' ') { auto_orbit = !auto_orbit; }
+                else if (c == '1') { preset = 0; shadow_dirty = 1; }
+                else if (c == '2') { preset = 1; shadow_dirty = 1; }
+                else if (c == '3') { preset = 2; shadow_dirty = 1; }
+                else if (c == 'x' || c == 'X') { style_mode = (style_mode + 1) % 5; }
+                else if (c == 'n' || c == 'N') { use_neural = !use_neural; }
+                else if (c == 't' || c == 'T') { taa_on = !taa_on; hist.prev_width = 0; }
+                else if (c == 'f' || c == 'F') { atmo_on = !atmo_on; }
+            }
+        }
+        if (stop_live) break;
+        if (auto_orbit) view.yaw += 0.25 * dt;
+        if (view.pitch < -1.35) view.pitch = -1.35;
+        if (view.pitch > 1.35) view.pitch = 1.35;
+
+        int cols = 100, rows = 36;
+        struct winsize ws;
+        if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 8 && ws.ws_row > 4) {
+            cols = ws.ws_col;
+            rows = ws.ws_row - 1; /* leave 1 row for status bar */
+        }
+        if (cols > MAX_W) cols = MAX_W;
+        if (rows > MAX_H) rows = MAX_H;
+
+        TtyLights lights = {.sun = {-2.5, 3.2, -1.8}, .ambient = 0.06, .direct = 0.60};
+        if (preset == 1) {
+            lights = (TtyLights){.sun = {-4.0, 1.05, -2.2}, .ambient = 0.05, .direct = 0.56,
+                                 .lamp = {0, 0.8, 0}, .lamp_power = 0.8};
+        } else if (preset == 2) {
+            lights = (TtyLights){.sun = {0, 1, 0}, .ambient = 0.04, .direct = 0.0,
+                                 .lamp = {0, 1.2, -0.8}, .lamp_power = 5.0};
+        }
+        if (shadow_dirty && lights.direct > 0.0) {
+            cached_sun = tty_shadow(mesh, lights.sun, (TtyShadow){shadow_d, 128, model_extent * 1.25});
+            shadow_dirty = 0;
+        }
+
+        TtyRGB sky_top = preset == 2 ? (TtyRGB){4, 8, 22}
+                       : preset == 1 ? (TtyRGB){34, 22, 48}
+                                     : (TtyRGB){12, 26, 52};
+        TtyRGB sky_hor = preset == 2 ? (TtyRGB){14, 22, 46}
+                       : preset == 1 ? (TtyRGB){142, 76, 48}
+                                     : (TtyRGB){62, 92, 128};
+
+        TtyFrame frame = {cols, rows, 0.5, glyphs, depth, NULL};
+        TtySubBuffer sbuf = {sub_d, sub_f, sub_c};
+        TtyShapeOptions sopts = {
+            .dual_color = 1, .crease_boost = 1, .bg_color = {0, 0, 0},
+            .world_anchor = 1, .time_phase = (float)(now - t_start),
+            .use_neural = use_neural,
+            .style_strength = style_mode > 0 ? 0.85f : 0.0f,
+            .sky_gradient = atmo_on, .sky_top = sky_top, .sky_horizon = sky_hor,
+        };
+        if (style_mode > 0) tty_style_weights_from_slider((float)(style_mode - 1), sopts.style_weights);
+
+        tty_render_shaped(frame, mesh, view, lights, lights.direct > 0.0 ? &cached_sun : NULL,
+                          sbuf, fg, bg, &sopts);
+
+        if (atmo_on) {
+            float ext = (float)model_extent;
+            TtyPostBuffer pbuf = {br, bgc, bb};
+            TtyPostOptions popts = {
+                .enable_ssao = 1, .enable_fog = 1, .enable_bloom = 1,
+                .ssao_strength = 0.52f, .ssao_radius = ext * 0.08f > 0.25f ? ext * 0.08f : 0.25f,
+                .fog_start = ext * 0.65f, .fog_end = ext * 4.5f,
+                .sky_top = sky_top, .sky_horizon = sky_hor,
+                .sky_stars = (preset == 2),
+                .bloom_threshold = preset == 2 ? 0.48f : 0.68f,
+                .bloom_intensity = preset == 2 ? 0.80f : 0.45f,
+            };
+            tty_postprocess(frame, fg, bg, pbuf, &popts);
+        }
+
+        if (taa_on) {
+            TtyTemporalOptions topts = {
+                .hysteresis = 0.58f, .color_blend = 0.42f,
+                .motion_thresh = 3.2f, .enable_blur = 1,
+            };
+            tty_temporal(frame, view, fg, bg, &hist, &topts);
+        }
+
+        /* Assemble frame into single buffer with run-length ANSI color elision. */
+        size_t pos = 0;
+        pos += (size_t)snprintf(out_buf + pos, out_cap - pos, "\033[H");
+        int last_fr = -1, last_fg = -1, last_fb = -1;
+        int last_br = -1, last_bg = -1, last_bb = -1;
+        for (int y = 0; y < rows; ++y) {
+            for (int x = 0; x < cols; ++x) {
+                size_t idx = (size_t)y * (size_t)cols + (size_t)x;
+                TtyRGB f0 = fg[idx], b0 = bg[idx];
+                if (f0.r != last_fr || f0.g != last_fg || f0.b != last_fb ||
+                    b0.r != last_br || b0.g != last_bg || b0.b != last_bb) {
+                    pos += (size_t)snprintf(out_buf + pos, out_cap - pos,
+                                            "\033[38;2;%u;%u;%u;48;2;%u;%u;%um",
+                                            (unsigned)f0.r, (unsigned)f0.g, (unsigned)f0.b,
+                                            (unsigned)b0.r, (unsigned)b0.g, (unsigned)b0.b);
+                    last_fr = f0.r; last_fg = f0.g; last_fb = f0.b;
+                    last_br = b0.r; last_bg = b0.g; last_bb = b0.b;
+                }
+                if (pos + 2 < out_cap) out_buf[pos++] = glyphs[idx];
+            }
+            if (y + 1 < rows && pos + 2 < out_cap) out_buf[pos++] = '\n';
+        }
+        pos += (size_t)snprintf(
+            out_buf + pos, out_cap - pos,
+            "\033[0m\n\033[K\033[7m ttyworld \033[0m %s | %dx%d | %.0f fps | %s | Style:%s | %s | TAA:%s | A/D:orbit W/S:zoom Space:spin 1-3:time X:style N:codec T:TAA Q:quit",
+            label, cols, rows, fps, preset_names[preset], style_names[style_mode],
+            use_neural ? "Neural" : "Analytical", taa_on ? "On" : "Off");
+
+        ssize_t written = write(STDOUT_FILENO, out_buf, pos);
+        (void)written;
+        sleep_ms(16);
+    }
+
+    fputs("\033[0m\033[?25h\033[?1049l", stdout);
+    fflush(stdout);
+    if (is_tty) tcsetattr(STDIN_FILENO, TCSANOW, &orig_term);
+
+    free(glyphs); free(depth); free(fg); free(bg);
+    free(sub_d); free(sub_f); free(sub_c);
+    free(br); free(bgc); free(bb);
+    free(prev_g); free(prev_d); free(prev_fg); free(prev_bg);
+    free(shadow_d); free(out_buf);
+    return 0;
+}

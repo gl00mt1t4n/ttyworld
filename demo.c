@@ -24,6 +24,7 @@ static const TtyTriangle wedge_faces[] = {
 
 void benchmark(TtyMesh mesh, int clear_only, const TtyLights *lights);
 void benchmark_shaped(TtyMesh mesh, const TtyLights *lights, int dual_color);
+int run_terminal_live(TtyMesh mesh, const char *label, double model_extent);
 
 static ObjMesh *load_obj(const char *path) {
     FILE *file = fopen(path, "rb");
@@ -58,7 +59,7 @@ static ObjMesh *load_obj(const char *path) {
 int main(int argc, char **argv) {
     TtyMesh mesh = {cube_vertices, cube_faces, sizeof cube_faces / sizeof *cube_faces};
     int bench = 0;
-    int color = 0, lit = 0, shaped = 0, atmo = 0, anchor = 0, neural = 0, sun_preset = 0;
+    int color = 0, lit = 0, shaped = 0, atmo = 0, anchor = 0, neural = 0, live = 0, sun_preset = 0;
     int width = 48, height = 20;
     const char *path = NULL;
     TtyLights lights = {.ambient = 0.08, .direct = 0.9, .sun = {-2,4,1}};
@@ -77,6 +78,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--shaped")) shaped = 1;
         else if (!strcmp(argv[i], "--atmo")) atmo = 1;
         else if (!strcmp(argv[i], "--anchor")) anchor = 1;
+        else if (!strcmp(argv[i], "--live")) live = 1;
         else if (!strcmp(argv[i], "--codec") && i + 1 < argc) {
             const char *c = argv[++i];
             if (!strcmp(c, "neural")) { neural = 1; shaped = 1; }
@@ -116,6 +118,11 @@ int main(int argc, char **argv) {
         faces[mesh.count] = (TtyTriangle){n,n+1,n+2,'.',0};
         faces[mesh.count+1] = (TtyTriangle){n,n+2,n+3,'.',0};
         mesh = (TtyMesh){vertices, faces, mesh.count + 2};
+    }
+    if (live) {
+        int rc = run_terminal_live(mesh, path ? path : "scene", loaded ? 1.5 : 3.0);
+        free(loaded);
+        return rc;
     }
     if (bench) {
         if (shaped) benchmark_shaped(mesh, lit ? &lights : NULL, color || shaped);
@@ -220,6 +227,6 @@ int main(int argc, char **argv) {
     free(bg_rgb);
     return fflush(stdout) == EOF;
 usage:
-    fputs("usage: ttyworld [--scene cube|wedge | --obj PATH] [--sun high|low|night] [--color] [--shaped] [--atmo] [--anchor] [--codec analytical|neural] [--width W] [--height H] [--bench|--bench-clear]\n", stderr);
+    fputs("usage: ttyworld [--scene cube|wedge | --obj PATH] [--live] [--sun high|low|night] [--color] [--shaped] [--atmo] [--anchor] [--codec analytical|neural] [--width W] [--height H] [--bench|--bench-clear]\n", stderr);
     return 2;
 }
