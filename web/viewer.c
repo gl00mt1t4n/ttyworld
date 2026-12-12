@@ -106,7 +106,7 @@ EXPORT(render_shaped) void render_shaped(int cols, int rows, double aspect,
                                          int preset, int atmo,
                                          int dual_color, int crease_boost,
                                          int world_anchor, double time_phase,
-                                         int taa_enabled) {
+                                         int taa_enabled, int use_neural) {
     if (cols <= 0 || rows <= 0 || cols > out_cells / rows || !(aspect > 0)) return;
     if (cols * TTY_SUB_X > cells / (rows * TTY_SUB_Y)) return;
     TtyMesh mesh = current();
@@ -147,6 +147,7 @@ EXPORT(render_shaped) void render_shaped(int cols, int rows, double aspect,
         .bg_color = {0, 0, 0},
         .world_anchor = world_anchor,
         .time_phase = (float)time_phase,
+        .use_neural = use_neural,
     };
     tty_render_shaped(frame, mesh, view, lights, sun_ptr, sub, out_fg,
                       dual_color ? out_bg : NULL, &opts);

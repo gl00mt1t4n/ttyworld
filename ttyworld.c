@@ -1,5 +1,6 @@
 #include "ttyworld.h"
 #include "font_shapes.h"
+#include "ttyworld_codec.h"
 
 #include <math.h>
 #include <string.h>
@@ -231,6 +232,42 @@ static inline TtyRGB to_rgb(float r, float g, float b) {
     };
 }
 
+static inline signed char q_feat(float v) {
+    float s = v * 127.0f;
+    if (s < -127.0f) return -127;
+    if (s > 127.0f) return 127;
+    return (signed char)(s >= 0.0f ? (int)(s + 0.5f) : (int)(s - 0.5f));
+}
+
+unsigned char tty_codec_infer(const signed char x[12]) {
+    int32_t h[TTY_CODEC_HIDDEN];
+    for (int j = 0; j < TTY_CODEC_HIDDEN; ++j) {
+        const int8_t *w = &tty_codec_w1[j * TTY_CODEC_IN];
+        int32_t acc = tty_codec_b1[j];
+        for (int k = 0; k < TTY_CODEC_IN; ++k) {
+            acc += (int32_t)w[k] * (int32_t)x[k];
+        }
+        if (acc < 0) acc = 0;
+        acc >>= TTY_CODEC_SHIFT1;
+        if (acc > 127) acc = 127;
+        h[j] = acc;
+    }
+    int best_i = 0;
+    int32_t best_v = -2147483647 - 1;
+    for (int o = 0; o < TTY_CODEC_OUT; ++o) {
+        const int8_t *w = &tty_codec_w2[o * TTY_CODEC_HIDDEN];
+        int32_t acc = tty_codec_b2[o];
+        for (int j = 0; j < TTY_CODEC_HIDDEN; ++j) {
+            acc += (int32_t)w[j] * h[j];
+        }
+        if (acc > best_v) {
+            best_v = acc;
+            best_i = o;
+        }
+    }
+    return (unsigned char)(best_i + 1);
+}
+
 void tty_solve_shapes(TtyFrame frame, TtySubBuffer sub,
                       TtyRGB *fg_rgb, TtyRGB *bg_rgb,
                       const TtyShapeOptions *opts) {
@@ -377,6 +414,65 @@ void tty_solve_shapes(TtyFrame frame, TtySubBuffer sub,
                 if (fg_rgb) fg_rgb[idx] = to_rgb(mr, mg, mb);
                 if (bg_rgb) {
                     bg_rgb[idx] = dual ? to_rgb(mr * 0.84f, mg * 0.84f, mb * 0.84f) : bg_col;
+                }
+                continue;
+            }
+
+            /* PR-11: Quantized int8 neural perceptual glyph codec path. */
+            if (opts && opts->use_neural) {
+                float p_min = sl[0], p_max = sl[0];
+                for (int k = 1; k < 8; ++k) {
+                    if (sl[k] < p_min) p_min = sl[k];
+                    if (sl[k] > p_max) p_max = sl[k];
+                }
+                float span = p_max - p_min;
+                float inv_span = span > 0.04f ? (1.0f / span) : 0.0f;
+                signed char feat[12];
+                for (int k = 0; k < 8; ++k) {
+                    feat[k] = span > 0.04f ? q_feat(2.0f * (sl[k] - p_min) * inv_span - 1.0f) : 0;
+                }
+                feat[8] = q_feat(2.0f * (sum_l * 0.125f) - 1.0f);
+                feat[9] = q_feat(2.0f * clamp01(span) - 1.0f);
+                float gx = ((sl[1] - sl[0]) + (sl[3] - sl[2]) +
+                            (sl[5] - sl[4]) + (sl[7] - sl[6])) * 0.25f;
+                float gy = ((sl[4] + sl[5] + sl[6] + sl[7]) -
+                            (sl[0] + sl[1] + sl[2] + sl[3])) * 0.25f;
+                feat[10] = q_feat(gx);
+                feat[11] = q_feat(gy);
+
+                int gi = (int)tty_codec_infer(feat);
+                const TtyGlyphShape *sh = &tty_font_shapes[gi];
+                const float *w = sh->w;
+                if (frame.glyphs) frame.glyphs[idx] = (char)(TTY_FONT_FIRST_CHAR + gi);
+                if (fg_rgb || bg_rgb) {
+                    float s_wr = w[0]*sr[0] + w[1]*sr[1] + w[2]*sr[2] + w[3]*sr[3] +
+                                 w[4]*sr[4] + w[5]*sr[5] + w[6]*sr[6] + w[7]*sr[7];
+                    float s_wg = w[0]*sg[0] + w[1]*sg[1] + w[2]*sg[2] + w[3]*sg[3] +
+                                 w[4]*sg[4] + w[5]*sg[5] + w[6]*sg[6] + w[7]*sg[7];
+                    float s_wb = w[0]*sb[0] + w[1]*sb[1] + w[2]*sb[2] + w[3]*sb[3] +
+                                 w[4]*sb[4] + w[5]*sb[5] + w[6]*sb[6] + w[7]*sb[7];
+                    float fr, fg, fb, br, bg, bb;
+                    if (dual && sh->inv_var > 0.0f) {
+                        float dr = (8.0f * s_wr - sh->sum_w * sum_r) * sh->inv_var;
+                        float dg = (8.0f * s_wg - sh->sum_w * sum_g) * sh->inv_var;
+                        float db = (8.0f * s_wb - sh->sum_w * sum_b) * sh->inv_var;
+                        br = (sum_r - sh->sum_w * dr) * 0.125f;
+                        bg = (sum_g - sh->sum_w * dg) * 0.125f;
+                        bb = (sum_b - sh->sum_w * db) * 0.125f;
+                        fr = clamp01(br + dr); fg = clamp01(bg + dg); fb = clamp01(bb + db);
+                        br = clamp01(br); bg = clamp01(bg); bb = clamp01(bb);
+                    } else if (sh->sum_w2 > 1e-5f) {
+                        br = bg_r; bg = bg_g; bb = bg_b;
+                        float inv_w2 = 1.0f / sh->sum_w2;
+                        fr = clamp01(br + (s_wr - br * sh->sum_w) * inv_w2);
+                        fg = clamp01(bg + (s_wg - bg * sh->sum_w) * inv_w2);
+                        fb = clamp01(bb + (s_wb - bb * sh->sum_w) * inv_w2);
+                    } else {
+                        br = bg_r; bg = bg_g; bb = bg_b;
+                        fr = sum_r * 0.125f; fg = sum_g * 0.125f; fb = sum_b * 0.125f;
+                    }
+                    if (fg_rgb) fg_rgb[idx] = to_rgb(fr, fg, fb);
+                    if (bg_rgb) bg_rgb[idx] = dual ? to_rgb(br, bg, bb) : bg_col;
                 }
                 continue;
             }

@@ -1,4 +1,5 @@
 #include "ttyworld.h"
+#include "ttyworld_codec.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -329,7 +330,23 @@ int main(void) {
         assert(d_streaks > 0);
     }
 
+    /* PR-11: Neural int8 perceptual glyph codec parity & zero-allocation test. */
+    {
+        for (int i = 0; i < TTY_CODEC_REF_N; ++i) {
+            unsigned char pred = tty_codec_infer(tty_codec_ref_in[i]);
+            assert(pred == tty_codec_ref_out[i]);
+        }
+        double s_depth[8 * TTY_SUB_X * 8 * TTY_SUB_Y];
+        unsigned s_faces[8 * TTY_SUB_X * 8 * TTY_SUB_Y];
+        TtyRGB s_rgb[8 * TTY_SUB_X * 8 * TTY_SUB_Y];
+        TtyRGB out_fg[64], out_bg[64];
+        TtySubBuffer sbuf = {s_depth, s_faces, s_rgb};
+        TtyShapeOptions nopts = {.dual_color = 1, .use_neural = 1};
+        tty_render_shaped(f, mesh, overhead, light, NULL, sbuf, out_fg, out_bg, &nopts);
+        assert(f.glyphs[3 * 8 + 4] != ' ' && f.depth[3 * 8 + 4] > 0.0);
+    }
+
     rendering = 0;
     assert(cells[0] == '!' && cells[65] == '!' && depths[0] == -1 && depths[65] == -1);
-    puts("PASS: depth, shared edges, clipping, bounds, sun shadows, night lamp, shape matching, FG/BG color, SSAO/fog/bloom, materials/anchoring, temporal TAA/blur, and no heap calls");
+    puts("PASS: depth, shared edges, clipping, bounds, sun shadows, night lamp, shape matching, FG/BG color, SSAO/fog/bloom, materials/anchoring, temporal TAA/blur, neural int8 codec, and no heap calls");
 }

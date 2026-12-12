@@ -8,6 +8,7 @@ const hud = document.querySelector('.hud');
 const measure = document.createElement('canvas').getContext('2d');
 const scene = document.querySelector('#scene');
 const modeSelect = document.querySelector('#mode');
+const codecSelect = document.querySelector('#codec');
 const densitySelect = document.querySelector('#density');
 const presetSelect = document.querySelector('#preset');
 const atmoCheck = document.querySelector('#atmo');
@@ -22,6 +23,7 @@ let timePreset = Number(presetSelect?.value) || 0;
 let atmoEnabled = atmoCheck ? atmoCheck.checked : true;
 let anchorEnabled = anchorCheck ? anchorCheck.checked : true;
 let taaEnabled = taaCheck ? taaCheck.checked : true;
+let useNeural = Number(codecSelect?.value) || 0;
 let floor;
 
 const probe = globalThis.ttyworldProbe;
@@ -117,7 +119,7 @@ function draw(time) {
     wasm.render_shaped(cols, rows, cellW / cellH, yaw, pitch, distance, x, y, z,
                        timePreset, Number(atmoEnabled), 1, 1,
                        Number(anchorEnabled), (time || performance.now()) * 0.001,
-                       Number(taaEnabled));
+                       Number(taaEnabled), useNeural);
     const buf = wasm.memory.buffer;
     const count = cols * rows;
     const glyphs = new Uint8Array(buf, wasm.glyphs_ptr(), count);
@@ -283,6 +285,10 @@ try {
   });
   taaCheck?.addEventListener('change', () => {
     taaEnabled = taaCheck.checked;
+    redraw();
+  });
+  codecSelect?.addEventListener('change', () => {
+    useNeural = Number(codecSelect.value) || 0;
     redraw();
   });
   file.addEventListener('change', () => {

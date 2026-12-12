@@ -75,10 +75,15 @@ typedef struct {
     TtyRGB bg_color;  /* Background / empty-cell color. */
     int world_anchor; /* 1: triplanar world-space anchored glyphs & material grammars (PR-9). */
     float time_phase; /* Optional animation phase in seconds (e.g. water ripples). */
+    int use_neural;   /* 1: quantized int8 perceptual glyph codec (PR-11). */
 } TtyShapeOptions;
 
 /* Deterministic triplanar world-space hash with distance-based power-of-2 LOD. */
 unsigned tty_world_hash(TtyVertex p, TtyVertex n, double dist);
+
+/* Run the quantized int8 perceptual glyph MLP on 12 features in [-127, 127].
+   Returns glyph index in 1..94 (corresponding to ASCII 0x21..0x7E). */
+unsigned char tty_codec_infer(const signed char x[12]);
 
 /* Resolve caller-owned 2x4 sub-cell buffers into frame.glyphs, frame.depth,
    and optional width * height fg_rgb / bg_rgb buffers. Zero allocations. */

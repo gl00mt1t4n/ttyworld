@@ -78,7 +78,7 @@ void benchmark_shaped(TtyMesh mesh, const TtyLights *lights, int dual_color) {
     static char prev_g[width * height];
     static double prev_d[width * height];
     static TtyRGB prev_fg[width * height], prev_bg[width * height];
-    double total_t[samples], raster_t[samples], solve_t[samples], shadow_t[samples], post_t[samples], taa_t[samples];
+    double total_t[samples], raster_t[samples], solve_t[samples], neural_t[samples], shadow_t[samples], post_t[samples], taa_t[samples];
 
     TtyFrame frame = {width, height, 0.5, glyphs, depth, NULL};
     TtySubBuffer sub = {sub_depth, sub_faces, sub_rgb};
@@ -90,6 +90,7 @@ void benchmark_shaped(TtyMesh mesh, const TtyLights *lights, int dual_color) {
     TtyTemporalOptions topts = {.hysteresis = 0.30f, .color_blend = 0.30f, .motion_thresh = 2.5f, .enable_blur = 1};
     TtyShapeOptions opts = {.dual_color = dual_color, .crease_boost = 1, .bg_color = {0, 0, 0},
                             .world_anchor = 1};
+    TtyShapeOptions nopts = {.dual_color = dual_color, .bg_color = {0, 0, 0}, .use_neural = 1};
     TtyPostOptions popts = {
         .enable_ssao = 1, .enable_fog = 1, .enable_bloom = 1,
         .ssao_strength = 0.55f, .ssao_radius = 0.45f,
@@ -133,10 +134,15 @@ void benchmark_shaped(TtyMesh mesh, const TtyLights *lights, int dual_color) {
         double ta_ms = now_ms() - ta0;
         double tot = now_ms() - t0;
 
+        double n0 = now_ms();
+        tty_solve_shapes(frame, sub, fg, dual_color ? bg : NULL, &nopts);
+        double n_ms = now_ms() - n0;
+
         if (i >= 0) {
             total_t[i] = tot;
             raster_t[i] = r_ms;
             solve_t[i] = m_ms;
+            neural_t[i] = n_ms;
             shadow_t[i] = sh_ms;
             post_t[i] = p_ms;
             taa_t[i] = ta_ms;
@@ -147,6 +153,7 @@ void benchmark_shaped(TtyMesh mesh, const TtyLights *lights, int dual_color) {
            p95(total_t, samples), samples);
     printf("  sub-cell raster %dx%d: p95 %.3f ms\n", sw, sh, p95(raster_t, samples));
     printf("  shape solve %dx%d:     p95 %.3f ms\n", width, height, p95(solve_t, samples));
+    printf("  neural int8 (PR-11):   p95 %.3f ms\n", p95(neural_t, samples));
     printf("  postprocess (PR-8):    p95 %.3f ms\n", p95(post_t, samples));
     printf("  temporal TAA (PR-10):  p95 %.3f ms\n", p95(taa_t, samples));
     if (use_shadow)
