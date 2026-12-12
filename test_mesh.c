@@ -21,5 +21,22 @@ int main(void) {
         assert(!mesh.vertices_used && !mesh.triangles_used);
     }
     assert(obj_parse(&mesh, valid, OBJ_BYTES + 1) == 1);
-    puts("PASS: OBJ positions, bounds, and malformed or unsupported records");
+
+    /* PR-9: usemtl material classification. */
+    const char mats[] =
+        "v 0 0 0\nv 1 0 0\nv 0 1 0\n"
+        "usemtl Fountain_Water\nf 1 2 3\n"
+        "usemtl Oak_Foliage\nf 1 2 3\n"
+        "usemtl Marble_Stone\nf 1 2 3\n"
+        "usemtl Window_Glass\nf 1 2 3\n"
+        "usemtl UnknownMat\nf 1 2 3\n";
+    assert(obj_parse(&mesh, mats, strlen(mats)) == 0);
+    assert(mesh.triangles_used == 5);
+    assert(mesh.triangles[0].material == TTY_MAT_WATER);
+    assert(mesh.triangles[1].material == TTY_MAT_FOLIAGE);
+    assert(mesh.triangles[2].material == TTY_MAT_STONE);
+    assert(mesh.triangles[3].material == TTY_MAT_GLASS);
+    assert(mesh.triangles[4].material == TTY_MAT_DEFAULT);
+
+    puts("PASS: OBJ positions, bounds, usemtl materials, and malformed or unsupported records");
 }

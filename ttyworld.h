@@ -3,8 +3,17 @@
 
 #include <stddef.h>
 
+typedef enum {
+    TTY_MAT_DEFAULT = 0,
+    TTY_MAT_STONE   = 1,
+    TTY_MAT_WATER   = 2,
+    TTY_MAT_FOLIAGE = 3,
+    TTY_MAT_GLASS   = 4,
+    TTY_MAT_ATMO    = 5,
+} TtyMaterial;
+
 typedef struct { double x, y, z; } TtyVertex;
-typedef struct { unsigned a, b, c; char glyph; } TtyTriangle;
+typedef struct { unsigned a, b, c; char glyph; unsigned char material; } TtyTriangle;
 typedef struct {
     const TtyVertex *vertices;
     const TtyTriangle *triangles;
@@ -64,7 +73,12 @@ typedef struct {
     int dual_color;   /* 1: solve joint (glyph, fg, bg); 0: fixed bg_color. */
     int crease_boost; /* 1: reinforce depth/face silhouettes with strokes. */
     TtyRGB bg_color;  /* Background / empty-cell color. */
+    int world_anchor; /* 1: triplanar world-space anchored glyphs & material grammars (PR-9). */
+    float time_phase; /* Optional animation phase in seconds (e.g. water ripples). */
 } TtyShapeOptions;
+
+/* Deterministic triplanar world-space hash with distance-based power-of-2 LOD. */
+unsigned tty_world_hash(TtyVertex p, TtyVertex n, double dist);
 
 /* Resolve caller-owned 2x4 sub-cell buffers into frame.glyphs, frame.depth,
    and optional width * height fg_rgb / bg_rgb buffers. Zero allocations. */

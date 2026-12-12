@@ -556,6 +556,162 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
         tty_light(sub_frame, mesh, view, lights, shadow, sbuf.rgb);
     }
     tty_solve_shapes(frame, sbuf, fg_rgb, bg_rgb, opts);
+
+    /* PR-9: Material-conditioned glyph grammars & world-space anchored ASCII. */
+    if (sbuf.faces && opts && opts->world_anchor && frame.glyphs && frame.depth) {
+        Camera cam = camera_for(view);
+        TtyVertex t0 = cam.target;
+        TtyVertex eye = {
+            t0.x + cam.sy * cam.cp * cam.distance,
+            t0.y - cam.sp * cam.distance,
+            t0.z - cam.cy * cam.cp * cam.distance,
+        };
+        static const char *const mat_alphabets[6] = {
+            NULL,
+            ":+=[]#H",   /* TTY_MAT_STONE */
+            "_-=~",      /* TTY_MAT_WATER */
+            "',;#*%@&",  /* TTY_MAT_FOLIAGE */
+            "'.+*\\/",   /* TTY_MAT_GLASS */
+            "`.':",      /* TTY_MAT_ATMO */
+        };
+        static const int mat_lengths[6] = {0, 7, 4, 8, 6, 4};
+        static const TtyRGB mat_tints[6] = {
+            {255, 255, 255},
+            {225, 218, 206}, /* warm stone */
+            {90, 175, 215},  /* water blue-teal */
+            {115, 190, 105}, /* foliage green */
+            {185, 230, 255}, /* specular glass */
+            {205, 220, 240}, /* atmosphere */
+        };
+        const int water_step = (int)floor((double)(opts->time_phase * 2.5f));
+        unsigned last_face = ~0u;
+        TtyVertex cached_n = {0, 1, 0};
+
+        for (int cy = 0; cy < frame.height; ++cy) {
+            const int base_sy = cy * TTY_SUB_Y;
+            for (int cx = 0; cx < frame.width; ++cx) {
+                const size_t idx = (size_t)cy * (size_t)frame.width + (size_t)cx;
+                const double d = frame.depth[idx];
+                if (d <= 0.0) continue;
+
+                /* Find face of closest sub-sample in the 2x4 cell. */
+                unsigned face = 0;
+                double best_d = 0.0;
+                const int base_sx = cx * TTY_SUB_X;
+                for (int sy = 0; sy < TTY_SUB_Y; ++sy) {
+                    size_t r = (size_t)(base_sy + sy) * (size_t)sw + (size_t)base_sx;
+                    for (int sx = 0; sx < TTY_SUB_X; ++sx) {
+                        double sd = sbuf.depth[r + (size_t)sx];
+                        if (sd > best_d) {
+                            best_d = sd;
+                            face = sbuf.faces[r + (size_t)sx];
+                        }
+                    }
+                }
+                if (face >= mesh.count) continue;
+                if (face != last_face) {
+                    last_face = face;
+                    TtyTriangle t = mesh.triangles[face];
+                    TtyVertex v0 = mesh.vertices[t.a];
+                    TtyVertex v1 = mesh.vertices[t.b];
+                    TtyVertex v2 = mesh.vertices[t.c];
+                    TtyVertex n = unit(cross(sub(v1, v0), sub(v2, v0)));
+                    if (dot(n, sub(eye, v0)) < 0) n = (TtyVertex){-n.x, -n.y, -n.z};
+                    cached_n = n;
+                }
+
+                /* Unproject cell center to 3D world position. */
+                double scale = 2.0 / (frame.height * d);
+                double vx = (cx + 0.5 - frame.width * 0.5) * frame.cell_aspect * scale;
+                double vy = (frame.height * 0.5 - cy - 0.5) * scale;
+                double vz = 1.0 / d - cam.distance;
+                double ry = cam.cp * vy + cam.sp * vz;
+                double rz = cam.cp * vz - cam.sp * vy;
+                TtyVertex wp = {
+                    cam.cy * vx - cam.sy * rz + t0.x,
+                    ry + t0.y,
+                    cam.sy * vx + cam.cy * rz + t0.z,
+                };
+                unsigned h = tty_world_hash(wp, cached_n, 1.0 / d);
+                unsigned mat = mesh.triangles[face].material;
+
+                if (mat > TTY_MAT_DEFAULT && mat <= TTY_MAT_ATMO) {
+                    const char *alpha = mat_alphabets[mat];
+                    int len = mat_lengths[mat];
+                    float lum = 0.5f;
+                    if (fg_rgb) {
+                        TtyRGB c = fg_rgb[idx];
+                        lum = (0.299f * c.r + 0.587f * c.g + 0.114f * c.b) * (1.0f / 255.0f);
+                    }
+                    int gi;
+                    if (mat == TTY_MAT_WATER) {
+                        gi = (int)((h + (unsigned)water_step) % (unsigned)len);
+                    } else {
+                        int base_i = (int)(clamp01(lum) * (float)(len - 1) + 0.5f);
+                        int jitter = (int)(h % 3u) - 1;
+                        gi = base_i + jitter;
+                        if (gi < 0) gi = 0;
+                        if (gi >= len) gi = len - 1;
+                    }
+                    frame.glyphs[idx] = alpha[gi];
+                    if (fg_rgb) {
+                        TtyRGB tint = mat_tints[mat];
+                        TtyRGB c = fg_rgb[idx];
+                        fg_rgb[idx] = (TtyRGB){
+                            (unsigned char)((c.r * 3u + (c.r * tint.r) / 255u) >> 2),
+                            (unsigned char)((c.g * 3u + (c.g * tint.g) / 255u) >> 2),
+                            (unsigned char)((c.b * 3u + (c.b * tint.b) / 255u) >> 2),
+                        };
+                    }
+                    if (bg_rgb && opts->dual_color) {
+                        TtyRGB tint = mat_tints[mat];
+                        TtyRGB c = bg_rgb[idx];
+                        bg_rgb[idx] = (TtyRGB){
+                            (unsigned char)((c.r * 3u + (c.r * tint.r) / 255u) >> 2),
+                            (unsigned char)((c.g * 3u + (c.g * tint.g) / 255u) >> 2),
+                            (unsigned char)((c.b * 3u + (c.b * tint.b) / 255u) >> 2),
+                        };
+                    }
+                } else {
+                    /* World-space anchored subtle texture grain on uniform interior cells. */
+                    char g = frame.glyphs[idx];
+                    if (g == ':' || g == '-' || g == '=' || g == '+' || g == '*' || g == '#' || g == '%') {
+                        static const char grain[] = ":-=+*#%";
+                        int pos = 0;
+                        for (int k = 0; k < 7; ++k) {
+                            if (grain[k] == g) { pos = k; break; }
+                        }
+                        int delta = (int)(h & 3u) == 0 ? -1 : ((int)(h & 3u) == 3 ? 1 : 0);
+                        pos += delta;
+                        if (pos < 0) pos = 0;
+                        if (pos > 6) pos = 6;
+                        frame.glyphs[idx] = grain[pos];
+                    }
+                }
+            }
+        }
+    }
+}
+
+unsigned tty_world_hash(TtyVertex p, TtyVertex n, double dist) {
+    double ax = fabs(n.x), ay = fabs(n.y), az = fabs(n.z);
+    double u, v;
+    unsigned axis;
+    if (ay >= ax && ay >= az) {
+        u = p.x; v = p.z; axis = 1u;
+    } else if (ax >= az) {
+        u = p.y; v = p.z; axis = 2u;
+    } else {
+        u = p.x; v = p.y; axis = 3u;
+    }
+    double target = dist > 0.0 ? dist * 0.18 : 0.25;
+    double scale = 0.25;
+    while (scale * 2.0 <= target && scale < 32.0) scale *= 2.0;
+    int iu = (int)floor(u / scale);
+    int iv = (int)floor(v / scale);
+    unsigned h = (unsigned)iu * 374761393u + (unsigned)iv * 668265263u + axis * 2246822519u;
+    h = (h ^ (h >> 13)) * 1274126177u;
+    return h ^ (h >> 16);
 }
 
 static inline TtyRGB lerp_rgb(TtyRGB a, TtyRGB b, float t) {

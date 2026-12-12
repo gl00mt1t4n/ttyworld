@@ -80,7 +80,8 @@ void benchmark_shaped(TtyMesh mesh, const TtyLights *lights, int dual_color) {
     TtyFrame frame = {width, height, 0.5, glyphs, depth, NULL};
     TtySubBuffer sub = {sub_depth, sub_faces, sub_rgb};
     TtyPostBuffer pbuf = {bloom_r, bloom_g, bloom_b};
-    TtyShapeOptions opts = {.dual_color = dual_color, .crease_boost = 1, .bg_color = {0, 0, 0}};
+    TtyShapeOptions opts = {.dual_color = dual_color, .crease_boost = 1, .bg_color = {0, 0, 0},
+                            .world_anchor = 1};
     TtyPostOptions popts = {
         .enable_ssao = 1, .enable_fog = 1, .enable_bloom = 1,
         .ssao_strength = 0.55f, .ssao_radius = 0.45f,

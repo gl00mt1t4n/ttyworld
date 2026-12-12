@@ -29,7 +29,7 @@ int main(void) {
         {-0.75,-0.5,1}, {3,-2,4}, {-0.75,0.75,1},
         {-3,-2,4}, {0.75,-0.5,1}, {-3,3,4},
     };
-    TtyTriangle order[] = {{0,1,2,'A'}, {3,4,5,'B'}};
+    TtyTriangle order[] = {{0,1,2,'A',0}, {3,4,5,'B',0}};
     draw(f, crossing, order, 2);
     assert(f.glyphs[5 * 8 + 2] == 'A' && f.glyphs[5 * 8 + 5] == 'B');
     memcpy(forward, f.glyphs, sizeof forward);
@@ -38,7 +38,7 @@ int main(void) {
     assert(memcmp(forward, f.glyphs, sizeof forward) == 0);
 
     const TtyVertex square[] = {{-1,-1,2}, {1,-1,2}, {1,1,2}, {-1,1,2}};
-    TtyTriangle halves[] = {{0,1,2,'L'}, {0,2,3,'R'}};
+    TtyTriangle halves[] = {{0,1,2,'L',0}, {0,2,3,'R',0}};
     draw(f, square, halves, 2);
     for (int y = 0; y < 8; ++y)
         for (int x = 0; x < 8; ++x)
@@ -48,7 +48,7 @@ int main(void) {
     draw(f, square, halves, 2);
     assert(memcmp(forward, f.glyphs, sizeof forward) == 0);
 
-    const TtyTriangle one[] = {{0,1,2,'#'}};
+    const TtyTriangle one[] = {{0,1,2,'#',0}};
     const TtyVertex clipped[] = {{-0.5,-0.5,1}, {0.5,-0.5,1}, {0,0.7,-1}};
     draw(f, clipped, one, 1);
     assert(f.glyphs[4 * 8 + 4] == '#' && f.glyphs[7 * 8 + 4] == ' ');
@@ -66,7 +66,7 @@ int main(void) {
     }
     const TtyVertex ground[] = {{-2,0,-2}, {2,0,-2}, {2,0,2}, {-2,0,2},
                                    {-.75,1,-.75}, {.75,1,-.75}, {.75,1,.75}, {-.75,1,.75}};
-    const TtyTriangle scene[] = {{0,1,2,'.'}, {0,2,3,'.'}, {4,5,6,'#'}, {4,6,7,'#'}};
+    const TtyTriangle scene[] = {{0,1,2,'.',0}, {0,2,3,'.',0}, {4,5,6,'#',0}, {4,6,7,'#',0}};
     TtyMesh mesh = {ground, scene, 4};
     TtyView overhead = {.pitch = -1.5707963267948966, .distance = 4};
     double shadow_depth[128 * 128];
@@ -240,7 +240,39 @@ int main(void) {
         assert(pfg[13].r > 0 && pg[13] != ' ');
     }
 
+    /* PR-9: Material-conditioned glyph grammars & world-space anchored ASCII (zero allocs). */
+    {
+        /* 1. World-space hash stability across small camera distance shifts (same LOD octave). */
+        TtyVertex wp = {1.37, 0.0, -2.41}, wn = {0.0, 1.0, 0.0};
+        unsigned h0 = tty_world_hash(wp, wn, 3.0);
+        unsigned h1 = tty_world_hash(wp, wn, 3.15);
+        assert(h0 == h1);
+
+        /* 2. Two identical quads with different materials pick from their respective alphabets. */
+        const TtyVertex quad_v[] = {{-2, -2, 2}, {2, -2, 2}, {2, 2, 2}, {-2, 2, 2}};
+        TtyTriangle water_t[] = {{0, 1, 2, '#', TTY_MAT_WATER}, {0, 2, 3, '#', TTY_MAT_WATER}};
+        TtyTriangle foliage_t[] = {{0, 1, 2, '#', TTY_MAT_FOLIAGE}, {0, 2, 3, '#', TTY_MAT_FOLIAGE}};
+        TtyMesh water_m = {quad_v, water_t, 2};
+        TtyMesh foliage_m = {quad_v, foliage_t, 2};
+        double s_depth[8 * TTY_SUB_X * 8 * TTY_SUB_Y];
+        unsigned s_faces[8 * TTY_SUB_X * 8 * TTY_SUB_Y];
+        TtyRGB s_rgb[8 * TTY_SUB_X * 8 * TTY_SUB_Y];
+        TtyRGB out_fg[64], out_bg[64];
+        TtySubBuffer sbuf = {s_depth, s_faces, s_rgb};
+        TtyShapeOptions mopts = {.dual_color = 1, .crease_boost = 1, .world_anchor = 1};
+        TtyLights ml = {.sun = {0, 1, -1}, .ambient = 0.2, .direct = 0.7};
+
+        tty_render_shaped(f, water_m, (TtyView){0}, ml, NULL, sbuf, out_fg, out_bg, &mopts);
+        char wg = f.glyphs[4 * 8 + 4];
+        assert(strchr("_-=~", wg) != NULL);
+
+        tty_render_shaped(f, foliage_m, (TtyView){0}, ml, NULL, sbuf, out_fg, out_bg, &mopts);
+        char fg_ch = f.glyphs[4 * 8 + 4];
+        assert(strchr("',;#*%@&", fg_ch) != NULL);
+        assert(wg != fg_ch);
+    }
+
     rendering = 0;
     assert(cells[0] == '!' && cells[65] == '!' && depths[0] == -1 && depths[65] == -1);
-    puts("PASS: depth, shared edges, clipping, bounds, sun shadows, night lamp, shape matching, FG/BG color, SSAO/fog/bloom, and no heap calls");
+    puts("PASS: depth, shared edges, clipping, bounds, sun shadows, night lamp, shape matching, FG/BG color, SSAO/fog/bloom, materials/anchoring, and no heap calls");
 }

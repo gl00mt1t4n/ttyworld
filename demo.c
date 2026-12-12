@@ -10,16 +10,16 @@ static const TtyVertex cube_vertices[] = {
     {-1,-1, 1}, {1,-1, 1}, {1,1, 1}, {-1,1, 1},
 };
 static const TtyTriangle cube_faces[] = {
-    {0,1,2,'#'}, {0,2,3,'#'}, {4,5,6,'#'}, {4,6,7,'#'},
-    {0,4,7,'+'}, {0,7,3,'+'}, {1,5,6,'+'}, {1,6,2,'+'},
-    {0,1,5,'='}, {0,5,4,'='}, {3,2,6,'='}, {3,6,7,'='},
+    {0,1,2,'#',0}, {0,2,3,'#',0}, {4,5,6,'#',0}, {4,6,7,'#',0},
+    {0,4,7,'+',0}, {0,7,3,'+',0}, {1,5,6,'+',0}, {1,6,2,'+',0},
+    {0,1,5,'=',0}, {0,5,4,'=',0}, {3,2,6,'=',0}, {3,6,7,'=',0},
 };
 static const TtyVertex wedge_vertices[] = {
     {-1,-1,-1}, {1,-1,-1}, {1,1,-1}, {-1,-1,1}, {1,-1,1}, {1,1,1},
 };
 static const TtyTriangle wedge_faces[] = {
-    {0,1,2,'#'}, {3,4,5,'#'}, {0,1,4,'='}, {0,4,3,'='},
-    {1,2,5,'+'}, {1,5,4,'+'}, {0,2,5,'='}, {0,5,3,'='},
+    {0,1,2,'#',0}, {3,4,5,'#',0}, {0,1,4,'=',0}, {0,4,3,'=',0},
+    {1,2,5,'+',0}, {1,5,4,'+',0}, {0,2,5,'=',0}, {0,5,3,'=',0},
 };
 
 void benchmark(TtyMesh mesh, int clear_only, const TtyLights *lights);
@@ -58,7 +58,7 @@ static ObjMesh *load_obj(const char *path) {
 int main(int argc, char **argv) {
     TtyMesh mesh = {cube_vertices, cube_faces, sizeof cube_faces / sizeof *cube_faces};
     int bench = 0;
-    int color = 0, lit = 0, shaped = 0, atmo = 0, sun_preset = 0;
+    int color = 0, lit = 0, shaped = 0, atmo = 0, anchor = 0, sun_preset = 0;
     int width = 48, height = 20;
     const char *path = NULL;
     TtyLights lights = {.ambient = 0.08, .direct = 0.9, .sun = {-2,4,1}};
@@ -76,6 +76,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--color")) color = 1;
         else if (!strcmp(argv[i], "--shaped")) shaped = 1;
         else if (!strcmp(argv[i], "--atmo")) atmo = 1;
+        else if (!strcmp(argv[i], "--anchor")) anchor = 1;
         else if (!strcmp(argv[i], "--width") && i + 1 < argc) {
             width = atoi(argv[++i]);
             if (width <= 0 || width > 320) goto usage;
@@ -106,8 +107,8 @@ int main(int argc, char **argv) {
         vertices[n+1] = (TtyVertex){5,-1,-4};
         vertices[n+2] = (TtyVertex){5,-1,4};
         vertices[n+3] = (TtyVertex){-5,-1,4};
-        faces[mesh.count] = (TtyTriangle){n,n+1,n+2,'.'};
-        faces[mesh.count+1] = (TtyTriangle){n,n+2,n+3,'.'};
+        faces[mesh.count] = (TtyTriangle){n,n+1,n+2,'.',0};
+        faces[mesh.count+1] = (TtyTriangle){n,n+2,n+3,'.',0};
         mesh = (TtyMesh){vertices, faces, mesh.count + 2};
     }
     if (bench) {
@@ -143,7 +144,8 @@ int main(int argc, char **argv) {
         if (lights.direct > 0)
             sun = tty_shadow(mesh, lights.sun, (TtyShadow){depth_map, 128, 7});
         TtySubBuffer sub = {sub_depth, sub_faces, sub_rgb};
-        TtyShapeOptions opts = {.dual_color = color, .crease_boost = 1, .bg_color = {0, 0, 0}};
+        TtyShapeOptions opts = {.dual_color = color, .crease_boost = 1, .bg_color = {0, 0, 0},
+                                .world_anchor = anchor};
         tty_render_shaped(frame, mesh, view, lights, lights.direct > 0 ? &sun : NULL,
                           sub, color ? rgb : NULL, color ? bg_rgb : NULL, &opts);
         if (atmo) {
@@ -212,6 +214,6 @@ int main(int argc, char **argv) {
     free(bg_rgb);
     return fflush(stdout) == EOF;
 usage:
-    fputs("usage: ttyworld [--scene cube|wedge | --obj PATH] [--sun high|low|night] [--color] [--shaped] [--atmo] [--width W] [--height H] [--bench|--bench-clear]\n", stderr);
+    fputs("usage: ttyworld [--scene cube|wedge | --obj PATH] [--sun high|low|night] [--color] [--shaped] [--atmo] [--anchor] [--width W] [--height H] [--bench|--bench-clear]\n", stderr);
     return 2;
 }

@@ -19,6 +19,37 @@ static int equals(Span s, const char *text) {
     return s.p == s.end && !*text;
 }
 
+static char lower_ascii(char c) {
+    return (c >= 'A' && c <= 'Z') ? (char)(c + ('a' - 'A')) : c;
+}
+
+static int contains_ci(Span s, const char *needle) {
+    for (const char *p = s.p; p < s.end; ++p) {
+        const char *a = p, *b = needle;
+        while (a < s.end && *b && lower_ascii(*a) == *b) { ++a; ++b; }
+        if (!*b) return 1;
+    }
+    return 0;
+}
+
+static unsigned char material_from_name(Span name) {
+    if (contains_ci(name, "water") || contains_ci(name, "lake") ||
+        contains_ci(name, "river") || contains_ci(name, "fountain") ||
+        contains_ci(name, "pool")) return TTY_MAT_WATER;
+    if (contains_ci(name, "tree") || contains_ci(name, "leaf") ||
+        contains_ci(name, "foliage") || contains_ci(name, "bush") ||
+        contains_ci(name, "grass") || contains_ci(name, "hedge")) return TTY_MAT_FOLIAGE;
+    if (contains_ci(name, "glass") || contains_ci(name, "window") ||
+        contains_ci(name, "mirror") || contains_ci(name, "crystal")) return TTY_MAT_GLASS;
+    if (contains_ci(name, "stone") || contains_ci(name, "brick") ||
+        contains_ci(name, "masonry") || contains_ci(name, "marble") ||
+        contains_ci(name, "wall") || contains_ci(name, "concrete") ||
+        contains_ci(name, "roof")) return TTY_MAT_STONE;
+    if (contains_ci(name, "cloud") || contains_ci(name, "sky") ||
+        contains_ci(name, "mist")) return TTY_MAT_ATMO;
+    return TTY_MAT_DEFAULT;
+}
+
 static int sign(Span *s) {
     if (s->p < s->end && (*s->p == '-' || *s->p == '+')) return *s->p++ == '-' ? -1 : 1;
     return 1;
@@ -65,6 +96,7 @@ size_t obj_parse(ObjMesh *mesh, const char *text, size_t size) {
     mesh->vertices_used = mesh->triangles_used = 0;
     if (size > OBJ_BYTES) return 1;
     size_t line_no = 1, nv = 0, nt = 0;
+    unsigned char current_mat = TTY_MAT_DEFAULT;
     Span input = {text, text + size};
     while (input.p < input.end) {
         const char *start = input.p;
@@ -83,8 +115,11 @@ size_t obj_parse(ObjMesh *mesh, const char *text, size_t size) {
             if (!index_for(word(&line), nv, &t->a) || !index_for(word(&line), nv, &t->b) ||
                 !index_for(word(&line), nv, &t->c) || !equals(word(&line), "")) return line_no;
             t->glyph = '#';
+            t->material = current_mat;
+        } else if (equals(kind, "usemtl")) {
+            current_mat = material_from_name(word(&line));
         } else if (!equals(kind, "") && !equals(kind, "o") && !equals(kind, "g") &&
-                   !equals(kind, "s") && !equals(kind, "mtllib") && !equals(kind, "usemtl") &&
+                   !equals(kind, "s") && !equals(kind, "mtllib") &&
                    !equals(kind, "vt") && !equals(kind, "vn")) return line_no;
         ++line_no;
     }
