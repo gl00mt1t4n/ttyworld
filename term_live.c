@@ -216,7 +216,8 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
         }
     }
     int map_open = 0;
-    int preset = 0;
+    int preset = 3; /* Default to Live 120x time-of-day cycle (1-4: Day/Sunset/Night/Live) */
+    int weather_mode = -1; /* -1: Auto 120x weather, 0..4: Clear/Cloudy/Rain/Storm/Snow */
     int style_mode = 0;
     int palette = 0;
     int dither = 1;
@@ -242,9 +243,10 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
         .prev_fg = prev_fg, .prev_bg = prev_bg,
     };
 
-    static const char *const preset_names[3] = {"Day", "Sunset", "Night"};
+    static const char *const weather_names[5] = {"Clear", "Cloudy", "Rain", "Storm", "Snow"};
     static const char *const mode_names[4] = {"Classic", "Hybrid2x", "Pixels2x", "PureASCII"};
     static const char *const pal_names[6] = {"Full", "Sandstone", "Moonlit", "AmberCRT", "Blueprint", "PICO-8"};
+    double shadow_sx = 1e9, shadow_sy = 1e9, shadow_sz = 1e9;
 
     double t_start = mono_sec();
     double last_t = t_start;
@@ -336,6 +338,8 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
                                 else if (ch == '1') { preset = 0; shadow_dirty = 1; }
                                 else if (ch == '2') { preset = 1; shadow_dirty = 1; }
                                 else if (ch == '3') { preset = 2; shadow_dirty = 1; }
+                                else if (ch == '4') { preset = 3; shadow_dirty = 1; }
+                                else if (ch == 'u') { weather_mode = (weather_mode >= 4) ? -1 : (weather_mode + 1); }
                                 else if (ch == 'p') { palette = (palette + 1) % 6; sent_w = 0; }
                                 else if (ch == 'b') { dither = !dither; sent_w = 0; }
                                 else if (ch == 'x') style_mode = (style_mode + 1) % 5;
@@ -371,6 +375,8 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
                 else if (c == '1') { preset = 0; shadow_dirty = 1; }
                 else if (c == '2') { preset = 1; shadow_dirty = 1; }
                 else if (c == '3') { preset = 2; shadow_dirty = 1; }
+                else if (c == '4') { preset = 3; shadow_dirty = 1; }
+                else if (c == 'u' || c == 'U') { weather_mode = (weather_mode >= 4) ? -1 : (weather_mode + 1); }
                 else if (c == 'p' || c == 'P') { palette = (palette + 1) % 6; sent_w = 0; }
                 else if (c == 'b' || c == 'B') { dither = !dither; sent_w = 0; }
                 else if (c == 'x' || c == 'X') style_mode = (style_mode + 1) % 5;
@@ -511,41 +517,35 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
         if (rows > MAX_H) rows = MAX_H;
 
         double elapsed = now - t_start;
-        TtyLights lights = {.sun = {-2.5, 3.2, -1.8}, .ambient = 0.06, .direct = 0.60};
+        TtySkyState sky;
+        tty_sim_sky(elapsed, preset, weather_mode, &sky);
+        TtyLights lights = {.sun = sky.sun_dir, .ambient = sky.ambient, .direct = sky.direct};
         TtyPointLight lanterns[4];
         double s_rad = model_extent * 0.28;
         if (s_rad < 0.8) s_rad = 0.8;
         if (s_rad > 5.0) s_rad = 5.0;
         double flick0 = 0.90 + 0.10 * sin(elapsed * 5.2);
         double flick1 = 0.90 + 0.10 * sin(elapsed * 4.7 + 1.9);
-        if (preset == 1) {
-            lanterns[0] = (TtyPointLight){{-s_rad, 0.4, -s_rad}, 1.8 * flick0, {255, 175, 70}};
-            lanterns[1] = (TtyPointLight){{ s_rad, 0.4, -s_rad}, 1.8 * flick1, {255, 175, 70}};
-            lanterns[2] = (TtyPointLight){{-s_rad, 0.6,  s_rad * 0.5}, 1.4 * flick1, {255, 165, 65}};
-            lanterns[3] = (TtyPointLight){{ s_rad, 0.6,  s_rad * 0.5}, 1.4 * flick0, {255, 165, 65}};
-            lights = (TtyLights){.sun = {-4.0, 1.05, -2.2}, .ambient = 0.05, .direct = 0.56,
-                                 .lamp = {0, 0.8, 0}, .lamp_power = 0.8,
-                                 .extra_lamps = lanterns, .extra_lamp_count = 4};
-        } else if (preset == 2) {
-            lanterns[0] = (TtyPointLight){{-s_rad, 0.5, -s_rad}, 4.2 * flick0, {255, 170, 65}};
-            lanterns[1] = (TtyPointLight){{ s_rad, 0.5, -s_rad}, 4.2 * flick1, {255, 170, 65}};
-            lanterns[2] = (TtyPointLight){{-s_rad, 0.8,  s_rad * 0.5}, 3.6 * flick1, {255, 160, 60}};
-            lanterns[3] = (TtyPointLight){{ s_rad, 0.8,  s_rad * 0.5}, 3.6 * flick0, {255, 160, 60}};
-            lights = (TtyLights){.sun = {0, 1, 0}, .ambient = 0.04, .direct = 0.0,
-                                 .lamp = {0, 1.2, -0.8}, .lamp_power = 4.0,
-                                 .extra_lamps = lanterns, .extra_lamp_count = 4};
+        if (sky.lamp_scale > 0.05) {
+            double lp = sky.lamp_scale;
+            lanterns[0] = (TtyPointLight){{-s_rad, 0.5, -s_rad}, 4.2 * lp * flick0, {255, 172, 68}};
+            lanterns[1] = (TtyPointLight){{ s_rad, 0.5, -s_rad}, 4.2 * lp * flick1, {255, 172, 68}};
+            lanterns[2] = (TtyPointLight){{-s_rad, 0.7,  s_rad * 0.5}, 3.6 * lp * flick1, {255, 162, 62}};
+            lanterns[3] = (TtyPointLight){{ s_rad, 0.7,  s_rad * 0.5}, 3.6 * lp * flick0, {255, 162, 62}};
+            lights.lamp = (TtyVertex){0, 1.1, -0.6};
+            lights.lamp_power = 4.0 * lp;
+            lights.extra_lamps = lanterns;
+            lights.extra_lamp_count = 4;
         }
-        if (shadow_dirty && lights.direct > 0.0) {
+        double sun_delta = fabs(lights.sun.x - shadow_sx) + fabs(lights.sun.y - shadow_sy) + fabs(lights.sun.z - shadow_sz);
+        if ((shadow_dirty || sun_delta > 0.25) && lights.direct > 0.0) {
             cached_sun = tty_shadow(mesh, lights.sun, (TtyShadow){shadow_d, 128, model_extent * 1.25});
             shadow_dirty = 0;
+            shadow_sx = lights.sun.x; shadow_sy = lights.sun.y; shadow_sz = lights.sun.z;
         }
 
-        TtyRGB sky_top = preset == 2 ? (TtyRGB){4, 8, 22}
-                       : preset == 1 ? (TtyRGB){34, 22, 48}
-                                     : (TtyRGB){12, 26, 52};
-        TtyRGB sky_hor = preset == 2 ? (TtyRGB){14, 22, 46}
-                       : preset == 1 ? (TtyRGB){142, 76, 48}
-                                     : (TtyRGB){62, 92, 128};
+        TtyRGB sky_top = sky.sky_top;
+        TtyRGB sky_hor = sky.sky_horizon;
 
         TtyFrame frame = {cols, rows, cell_aspect, glyphs, depth, NULL};
         TtySubBuffer sbuf = {sub_d, sub_f, sub_c};
@@ -575,11 +575,17 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
                 .ssao_strength = 0.52f, .ssao_radius = s_rad_ao,
                 .fog_start = fg_s, .fog_end = fg_e,
                 .sky_top = sky_top, .sky_horizon = sky_hor,
-                .sky_stars = (preset == 2),
-                .bloom_threshold = preset == 2 ? 0.48f : 0.68f,
-                .bloom_intensity = preset == 2 ? 0.80f : 0.45f,
+                .sky_stars = sky.stars,
+                .bloom_threshold = sky.stars ? 0.48f : 0.68f,
+                .bloom_intensity = sky.stars ? 0.80f : 0.45f,
                 .dither = dither,
                 .palette = palette,
+                .weather = sky.weather,
+                .weather_time = (float)elapsed,
+                .wind = sky.wind,
+                .sky_clouds = (preset == 3 || weather_mode != 0) ? sky.clouds : 0.0f,
+                .fireflies = (preset == 3 || weather_mode != 0) ? sky.fireflies : 0.0f,
+                .lightning = sky.lightning,
             };
             TtyRGB *post_bg = (present_mode != TTY_PRESENT_PURE_ASCII) ? bg : NULL;
             tty_postprocess(frame, fg, post_bg, pbuf, &popts);
@@ -692,12 +698,16 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
             }
         }
         size_t pos = (size_t)(p - out_buf);
+        int clk_h = (int)sky.hour;
+        int clk_m = (int)((sky.hour - (float)clk_h) * 60.0f);
+        int clk_h12 = (clk_h % 12) ? (clk_h % 12) : 12;
+        const char *ampm = clk_h >= 12 ? "PM" : "AM";
         const char *move_tag = flying ? (sprinting ? "FLY+" : "FLY") : (sprinting ? "SPRINT" : (on_ground ? "WALK" : (jumps_used >= 2 ? "JUMP2" : "JUMP1")));
         pos += (size_t)snprintf(
             out_buf + pos, out_cap - pos,
-            "\033[%d;1H\033[0m\033[K\033[7m ttyworld \033[0m %s | %s | %s | %.0ffps | %s | %s | WASD 2xW:sprint Space(1/2/3=fly) F:drop M:map V:mode P:pal 1-3:time Q:quit\033[?2026l",
-            rows + 1, label, move_tag, mode_names[present_mode], fps,
-            preset_names[preset], pal_names[palette]);
+            "\033[%d;1H\033[0m\033[K\033[7m ttyworld \033[0m %s | %s | %02d:%02d%s %s | %s | %.0ffps | %s | 2xW:run Space(3=fly) M:map U:weather 1-4:time V:mode P:pal Q:quit\033[?2026l",
+            rows + 1, label, move_tag, clk_h12, clk_m, ampm, weather_names[sky.weather],
+            mode_names[present_mode], fps, pal_names[palette]);
 
         write_all(STDOUT_FILENO, out_buf, pos);
         /* Adaptive frame pacing: up to 120 FPS (8.33ms) while moving/looking,

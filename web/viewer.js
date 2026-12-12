@@ -17,6 +17,7 @@ const modeSelect = document.querySelector('#mode');
 const codecSelect = document.querySelector('#codec');
 const densitySelect = document.querySelector('#density');
 const presetSelect = document.querySelector('#preset');
+const weatherSelect = document.querySelector('#weather');
 const paletteSelect = document.querySelector('#palette');
 const ditherCheck = document.querySelector('#dither');
 const vibeSelect = document.querySelector('#vibe');
@@ -30,7 +31,8 @@ const status = document.querySelector('#status');
 const keysHelp = document.querySelector('#keys');
 const lineHeight = 16;
 let shapedCellPx = Number(densitySelect?.value) || 10;
-let timePreset = Number(presetSelect?.value) || 0;
+let timePreset = presetSelect ? Number(presetSelect.value) : 3;
+let weatherMode = weatherSelect ? Number(weatherSelect.value) : -1;
 let paletteMode = Number(paletteSelect?.value) || 0;
 let ditherEnabled = ditherCheck ? ditherCheck.checked : true;
 let atmoEnabled = atmoCheck ? atmoCheck.checked : true;
@@ -60,7 +62,7 @@ syncSurface();
 
 async function openRenderer() {
   const start = probe && now();
-  const response = await fetch(new URL('ttyworld.wasm?v=13', import.meta.url));
+  const response = await fetch(new URL('ttyworld.wasm?v=14', import.meta.url));
   if (!response.ok) throw new Error(`Renderer HTTP ${response.status}`);
   const bytes = await response.arrayBuffer();
   const fetched = probe && now();
@@ -162,15 +164,22 @@ function drawMinimap(width) {
   ctx.arc(px, py, 3.8, 0, Math.PI * 2);
   ctx.fill();
 
-  /* Footer telemetry */
-  const tag = flying ? (sprinting ? 'FLY BOOST' : 'FLY') : (sprinting ? 'SPRINT' : 'WALK');
-  ctx.fillStyle = 'rgba(10, 14, 22, 0.85)';
-  ctx.fillRect(x0, y0 + S - 18, S, 18);
+  /* Footer telemetry + live 120x clock & weather */
+  const wNames = ['CLEAR', 'CLOUDY', 'RAIN', 'STORM', 'SNOW'];
+  const h24 = wasm.sim_hour();
+  const hh = Math.floor(h24), mm = Math.floor((h24 - hh) * 60);
+  const ampm = hh >= 12 ? 'PM' : 'AM';
+  const h12 = (hh % 12) || 12;
+  const clk = `${String(h12).padStart(2, '0')}:${String(mm).padStart(2, '0')}${ampm}`;
+  const wTag = wNames[wasm.sim_weather()] || 'CLEAR';
+  const tag = flying ? (sprinting ? 'FLY+' : 'FLY') : (sprinting ? 'RUN' : 'WALK');
+  ctx.fillStyle = 'rgba(10, 14, 22, 0.88)';
+  ctx.fillRect(x0, y0 + S - 20, S, 20);
   ctx.fillStyle = '#d8e8ff';
   ctx.font = '600 10px monospace';
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
-  ctx.fillText(`${tag}  X:${camera.x.toFixed(0)} Z:${camera.z.toFixed(0)} Y:${camera.y.toFixed(0)}m`, x0 + 6, y0 + S - 9);
+  ctx.fillText(`${tag} ${clk} ${wTag} (${camera.x.toFixed(0)},${camera.z.toFixed(0)})`, x0 + 5, y0 + S - 10);
   ctx.restore();
 }
 
@@ -322,7 +331,7 @@ function draw(time) {
                        timePreset, Number(atmoEnabled), 1, 1,
                        Number(anchorEnabled), (time || performance.now()) * 0.001,
                        Number(taaEnabled), useNeural, stylePos, styleMix,
-                       0, presentCodeFor(renderMode), paletteMode, Number(ditherEnabled));
+                       0, presentCodeFor(renderMode), paletteMode, Number(ditherEnabled), weatherMode);
     const buf = wasm.memory.buffer;
     const count = cols * rows;
     const glyphs = new Uint8Array(buf, wasm.glyphs_ptr(), count);
@@ -403,7 +412,8 @@ function draw(time) {
       }
     }
     drawMinimap(width);
-    if (keys.size || !onGround || Math.hypot(velX, velZ) > 0.02) redraw();
+    const liveAnim = !probe && (timePreset === 3 || weatherMode !== 0);
+    if (keys.size || !onGround || Math.hypot(velX, velZ) > 0.02 || liveAnim) redraw();
     return;
   }
 
@@ -498,7 +508,11 @@ try {
     redraw();
   });
   presetSelect?.addEventListener('change', () => {
-    timePreset = Number(presetSelect.value) || 0;
+    timePreset = Number(presetSelect.value);
+    redraw();
+  });
+  weatherSelect?.addEventListener('change', () => {
+    weatherMode = Number(weatherSelect.value);
     redraw();
   });
   paletteSelect?.addEventListener('change', () => {

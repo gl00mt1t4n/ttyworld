@@ -898,6 +898,14 @@ static inline TtyRGB lerp_rgb(TtyRGB a, TtyRGB b, float t) {
     };
 }
 
+static inline TtyRGB scale_rgb(TtyRGB c, float s) {
+    return (TtyRGB){
+        (unsigned char)(clamp01(c.r * (1.0f / 255.0f) * s) * 255.0f + 0.5f),
+        (unsigned char)(clamp01(c.g * (1.0f / 255.0f) * s) * 255.0f + 0.5f),
+        (unsigned char)(clamp01(c.b * (1.0f / 255.0f) * s) * 255.0f + 0.5f),
+    };
+}
+
 static inline signed char q_feat(float v) {
     float s = v * 127.0f;
     if (s < -127.0f) return -127;
@@ -1637,8 +1645,14 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
                         };
                     }
                     if (m0 == TTY_MAT_WATER && use_sky) {
-                        float wave = 0.16f + 0.08f * (float)sin((double)(cx * 0.6f + cy * 1.1f + opts->time_phase * 2.8f));
-                        ct = lerp_rgb(ct, opts->sky_horizon, wave);
+                        float w1 = (float)sin((double)(cx * 0.55f + cy * 1.15f + opts->time_phase * 3.1f));
+                        float w2 = (float)cos((double)(cx * 0.90f - cy * 0.70f - opts->time_phase * 2.2f));
+                        float wave = 0.16f + 0.10f * (w1 * 0.65f + w2 * 0.35f);
+                        ct = lerp_rgb(ct, opts->sky_horizon, clamp01(wave));
+                        if (w1 * w2 > 0.72f) ct = lerp_rgb(ct, (TtyRGB){225, 244, 255}, 0.35f);
+                    } else if (m0 == TTY_MAT_FOLIAGE && opts->time_phase > 0.0f) {
+                        float rustle = 0.94f + 0.09f * (float)sin((double)(cx * 0.8f + cy * 0.6f + opts->time_phase * 3.4f));
+                        ct = scale_rgb(ct, rustle);
                     }
                 }
                 if (fb < mesh.count && mesh.triangles[fb].material > TTY_MAT_DEFAULT &&
@@ -1653,8 +1667,14 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
                         };
                     }
                     if (m1 == TTY_MAT_WATER && use_sky) {
-                        float wave = 0.16f + 0.08f * (float)sin((double)(cx * 0.6f + (cy + 0.5f) * 1.1f + opts->time_phase * 2.8f));
-                        cb = lerp_rgb(cb, opts->sky_horizon, wave);
+                        float w1 = (float)sin((double)(cx * 0.55f + (cy + 0.5f) * 1.15f + opts->time_phase * 3.1f));
+                        float w2 = (float)cos((double)(cx * 0.90f - (cy + 0.5f) * 0.70f - opts->time_phase * 2.2f));
+                        float wave = 0.16f + 0.10f * (w1 * 0.65f + w2 * 0.35f);
+                        cb = lerp_rgb(cb, opts->sky_horizon, clamp01(wave));
+                        if (w1 * w2 > 0.72f) cb = lerp_rgb(cb, (TtyRGB){225, 244, 255}, 0.35f);
+                    } else if (m1 == TTY_MAT_FOLIAGE && opts->time_phase > 0.0f) {
+                        float rustle = 0.94f + 0.09f * (float)sin((double)(cx * 0.8f + (cy + 0.5f) * 0.6f + opts->time_phase * 3.4f));
+                        cb = scale_rgb(cb, rustle);
                     }
                 }
 
@@ -2041,18 +2061,113 @@ unsigned tty_world_hash(TtyVertex p, TtyVertex n, double dist) {
     return h ^ (h >> 16);
 }
 
-static inline TtyRGB scale_rgb(TtyRGB c, float s) {
-    return (TtyRGB){
-        (unsigned char)(clamp01(c.r * (1.0f / 255.0f) * s) * 255.0f + 0.5f),
-        (unsigned char)(clamp01(c.g * (1.0f / 255.0f) * s) * 255.0f + 0.5f),
-        (unsigned char)(clamp01(c.b * (1.0f / 255.0f) * s) * 255.0f + 0.5f),
-    };
-}
-
 static inline unsigned cell_hash(int x, int y) {
     unsigned h = (unsigned)x * 374761393u + (unsigned)y * 668265263u;
     h = (h ^ (h >> 13)) * 1274126177u;
     return h ^ (h >> 16);
+}
+
+void tty_sim_sky(double real_seconds, int time_mode, int weather_mode, TtySkyState *out) {
+    if (!out) return;
+    /* 120x time simulation: 1 real second = 2 simulated minutes (12 real minutes = 24h).
+       Start at 16:30 (4:30 PM) so live mode immediately transitions through golden hour & dusk. */
+    double hour;
+    if (time_mode == 0) hour = 13.0;
+    else if (time_mode == 1) hour = 18.7;
+    else if (time_mode == 2) hour = 23.0;
+    else {
+        double sim_hours = 16.5 + (real_seconds * 120.0) / 3600.0;
+        hour = sim_hours - floor(sim_hours / 24.0) * 24.0;
+    }
+    out->hour = (float)hour;
+
+    /* Resolve weather: -1 auto-evolves smoothly every ~45 real seconds (~1.5 sim hours). */
+    int weather = weather_mode;
+    if (weather < 0 || weather > TTY_WEATHER_SNOW) {
+        static const int seq[6] = {
+            TTY_WEATHER_CLEAR, TTY_WEATHER_CLOUDY, TTY_WEATHER_RAIN,
+            TTY_WEATHER_STORM, TTY_WEATHER_CLEAR, TTY_WEATHER_SNOW,
+        };
+        int slot = ((int)floor(real_seconds / 45.0)) % 6;
+        if (slot < 0) slot += 6;
+        weather = seq[slot];
+    }
+    out->weather = weather;
+
+    /* Sun elevation from 24h clock: rises at 6:00, peaks at 12:00, sets at 18:00. */
+    const double pi = 3.14159265358979323846;
+    if (time_mode == 0) {
+        out->sun_dir = (TtyVertex){-2.5, 3.2, -1.8};
+        out->ambient = 0.06;
+        out->direct = 0.60;
+        out->lamp_scale = 0.0;
+        out->sky_top = (TtyRGB){12, 26, 52};
+        out->sky_horizon = (TtyRGB){62, 92, 128};
+        out->stars = 0;
+        out->fireflies = 0.0f;
+    } else if (time_mode == 1) {
+        out->sun_dir = (TtyVertex){-4.0, 1.05, -2.2};
+        out->ambient = 0.05;
+        out->direct = 0.56;
+        out->lamp_scale = 0.45;
+        out->sky_top = (TtyRGB){34, 22, 48};
+        out->sky_horizon = (TtyRGB){142, 76, 48};
+        out->stars = 0;
+        out->fireflies = 0.55f;
+    } else if (time_mode == 2) {
+        out->sun_dir = (TtyVertex){0.0, 1.0, 0.0};
+        out->ambient = 0.04;
+        out->direct = 0.0;
+        out->lamp_scale = 1.0;
+        out->sky_top = (TtyRGB){4, 8, 22};
+        out->sky_horizon = (TtyRGB){14, 22, 46};
+        out->stars = 1;
+        out->fireflies = 0.90f;
+    } else {
+        double phase = (hour - 6.0) * (pi / 12.0); /* 0 at sunrise, pi/2 noon, pi sunset */
+        double elev = sin(phase);
+        double az = cos(phase);
+        out->sun_dir = (TtyVertex){-az * 4.0, fmax(0.35, elev * 3.8), -1.8};
+        float day_t = clamp01((float)((elev + 0.12) * 1.4));
+        float dusk_t = clamp01(1.0f - abs_f((float)elev) * 2.8f);
+        float night_t = clamp01((float)((-elev + 0.08) * 2.2));
+        TtyRGB n_top = {4, 8, 22}, n_hor = {14, 22, 46};
+        TtyRGB d_top = {36, 22, 50}, d_hor = {166, 86, 52};
+        TtyRGB m_top = {14, 30, 60}, m_hor = {74, 108, 146};
+        TtyRGB top = lerp_rgb(n_top, m_top, day_t);
+        TtyRGB hor = lerp_rgb(n_hor, m_hor, day_t);
+        out->sky_top = lerp_rgb(top, d_top, dusk_t * 0.75f);
+        out->sky_horizon = lerp_rgb(hor, d_hor, dusk_t * 0.85f);
+        out->ambient = 0.04 + 0.025 * (double)day_t;
+        out->direct = elev > 0.0 ? (0.62 * (double)day_t) : 0.0;
+        out->lamp_scale = (double)clamp01(night_t + dusk_t * 0.45f);
+        out->stars = (night_t > 0.45f) ? 1 : 0;
+        out->fireflies = clamp01(night_t * 0.85f + dusk_t * 0.65f);
+    }
+
+    /* Weather atmosphere modifiers (clouds, wind, storm lightning, overcast sky darkening). */
+    out->wind = weather == TTY_WEATHER_STORM  ? 1.15f
+              : weather == TTY_WEATHER_RAIN   ? 0.65f
+              : weather == TTY_WEATHER_SNOW   ? 0.45f
+              : weather == TTY_WEATHER_CLOUDY ? 0.35f : 0.20f;
+    out->clouds = weather == TTY_WEATHER_STORM  ? 0.92f
+                : weather == TTY_WEATHER_RAIN   ? 0.78f
+                : weather == TTY_WEATHER_CLOUDY ? 0.65f
+                : weather == TTY_WEATHER_SNOW   ? 0.60f : 0.25f;
+    out->lightning = 0.0f;
+    if (weather == TTY_WEATHER_STORM) {
+        double p = real_seconds * 0.37;
+        double f = p - floor(p);
+        if (f < 0.035) out->lightning = (float)(1.0 - f / 0.035);
+    }
+    if (weather >= TTY_WEATHER_CLOUDY) {
+        float ov = weather == TTY_WEATHER_STORM ? 0.55f : (weather == TTY_WEATHER_RAIN ? 0.40f : 0.28f);
+        TtyRGB slate_t = {24, 30, 42}, slate_h = {58, 66, 78};
+        out->sky_top = lerp_rgb(out->sky_top, slate_t, ov);
+        out->sky_horizon = lerp_rgb(out->sky_horizon, slate_h, ov);
+        out->direct *= (1.0 - 0.55 * (double)ov);
+        if (weather == TTY_WEATHER_RAIN || weather == TTY_WEATHER_STORM) out->fireflies = 0.0f;
+    }
 }
 
 void tty_postprocess(TtyFrame frame, TtyRGB *fg_rgb, TtyRGB *bg_rgb,
@@ -2120,18 +2235,58 @@ void tty_postprocess(TtyFrame frame, TtyRGB *fg_rgb, TtyRGB *bg_rgb,
                 const size_t i = row + (size_t)x;
                 const double d = frame.depth[i];
                 if (d <= 0.0) {
-                    if (bg_rgb) bg_rgb[i] = sky;
-                    if (fg_rgb) fg_rgb[i] = sky;
-                    if (opts->sky_stars && frame.glyphs && ty < 0.65f) {
-                        unsigned h = cell_hash(x, y);
-                        if ((h & 127u) == 0u) {
-                            frame.glyphs[i] = (h & 256u) ? '.' : ((h & 512u) ? '\'' : '`');
-                            if (fg_rgb) {
-                                fg_rgb[i] = lerp_rgb(sky, (TtyRGB){220, 230, 255}, 0.65f);
+                    TtyRGB c_sky = sky;
+                    if (opts->lightning > 0.01f) {
+                        c_sky = lerp_rgb(c_sky, (TtyRGB){210, 225, 255}, opts->lightning * 0.65f);
+                    }
+                    if (bg_rgb) bg_rgb[i] = c_sky;
+                    if (fg_rgb) fg_rgb[i] = c_sky;
+
+                    /* Drifting procedural sky clouds (smooth multi-wave scrolling with wind). */
+                    int drew_cloud = 0;
+                    if (opts->sky_clouds > 0.05f && ty < 0.72f) {
+                        float u = (float)x * 0.065f + opts->weather_time * (0.18f + opts->wind * 0.35f);
+                        float v = (float)y * 0.24f;
+                        float n1 = (float)sin((double)u) * (float)cos((double)(v + u * 0.3f));
+                        float n2 = (float)sin((double)(u * 2.1f - v * 1.4f + 1.3f));
+                        float cval = (n1 * 0.6f + n2 * 0.4f) * 0.5f + 0.5f;
+                        float thresh = 1.0f - opts->sky_clouds * 0.62f;
+                        if (cval > thresh) {
+                            float cf = clamp01((cval - thresh) * 2.6f) * (1.0f - ty * 0.9f);
+                            TtyRGB cloud_col = opts->sky_stars ? (TtyRGB){46, 56, 78} : (TtyRGB){215, 222, 234};
+                            if (opts->weather == TTY_WEATHER_STORM) cloud_col = (TtyRGB){52, 58, 70};
+                            TtyRGB blended = lerp_rgb(c_sky, cloud_col, cf * 0.72f);
+                            if (bg_rgb) bg_rgb[i] = blended;
+                            if (fg_rgb) fg_rgb[i] = lerp_rgb(blended, cloud_col, 0.35f);
+                            if (frame.glyphs && cf > 0.28f) frame.glyphs[i] = cf > 0.55f ? '~' : '-';
+                            drew_cloud = 1;
+                        }
+                    }
+                    if (!drew_cloud && opts->sky_stars && frame.glyphs && ty < 0.65f) {
+                        /* Glowing ASCII moon in upper-right sky + twinkling starfield */
+                        int mx = (width * 3) / 4, my = height / 6;
+                        int dmx = x - mx, dmy = (y - my) * 2;
+                        int mr2 = dmx * dmx + dmy * dmy;
+                        if (mr2 <= 5) {
+                            frame.glyphs[i] = mr2 <= 1 ? '@' : 'o';
+                            if (fg_rgb) fg_rgb[i] = (TtyRGB){248, 244, 218};
+                            if (bg_rgb) bg_rgb[i] = lerp_rgb(c_sky, (TtyRGB){90, 96, 124}, 0.55f);
+                        } else {
+                            unsigned h = cell_hash(x, y);
+                            if ((h & 127u) == 0u) {
+                                float tw = 0.55f + 0.45f * (float)sin((double)(opts->weather_time * 2.4f + (float)(h & 31u)));
+                                frame.glyphs[i] = (h & 256u) ? '.' : ((h & 512u) ? '\'' : '`');
+                                if (fg_rgb) {
+                                    fg_rgb[i] = lerp_rgb(c_sky, (TtyRGB){220, 232, 255}, 0.45f + 0.45f * tw);
+                                }
                             }
                         }
                     }
                     continue;
+                }
+                if (opts->lightning > 0.01f) {
+                    if (fg_rgb) fg_rgb[i] = lerp_rgb(fg_rgb[i], (TtyRGB){220, 232, 255}, opts->lightning * 0.42f);
+                    if (bg_rgb) bg_rgb[i] = lerp_rgb(bg_rgb[i], (TtyRGB){200, 215, 245}, opts->lightning * 0.35f);
                 }
                 const float dist = (float)(1.0 / d);
                 const float f = clamp01((dist - fstart) * inv_span);
@@ -2234,6 +2389,65 @@ void tty_postprocess(TtyFrame frame, TtyRGB *fg_rgb, TtyRGB *bg_rgb,
                     int hi = (int)(clamp01((energy - 0.06f) * 3.5f) * 3.0f + 0.5f);
                     if (hi > 3) hi = 3;
                     frame.glyphs[i] = halo_glyphs[hi];
+                }
+            }
+        }
+    }
+
+    /* 3b. Dynamic Weather Particles (Wind-driven Rain, Drifting Snow, Dusk/Night Fireflies). */
+    if ((opts->weather >= TTY_WEATHER_RAIN || opts->fireflies > 0.05f) && frame.glyphs && fg_rgb) {
+        const float wt = opts->weather_time;
+        const float wind = opts->wind > 0.0f ? opts->wind : 0.45f;
+        if (opts->weather == TTY_WEATHER_RAIN || opts->weather == TTY_WEATHER_STORM) {
+            int density_mask = (opts->weather == TTY_WEATHER_STORM) ? 31 : 63;
+            int fall_y = (int)floor((double)(wt * 42.0f));
+            int slant_x = (int)floor((double)(wt * (10.0f + wind * 14.0f)));
+            char streak = wind > 0.55f ? '/' : '|';
+            for (int y = 0; y < height; ++y) {
+                size_t row = (size_t)y * (size_t)width;
+                for (int x = 0; x < width; ++x) {
+                    /* Two parallax depth layers of rain */
+                    int rx = x + (int)((float)y * wind * 0.45f) + slant_x;
+                    int ry = y - fall_y;
+                    unsigned h = cell_hash(rx, ry >> 1);
+                    if ((h & (unsigned)density_mask) == 0u) {
+                        size_t i = row + (size_t)x;
+                        frame.glyphs[i] = streak;
+                        fg_rgb[i] = lerp_rgb(fg_rgb[i], (TtyRGB){180, 212, 245}, 0.72f);
+                    }
+                }
+            }
+        } else if (opts->weather == TTY_WEATHER_SNOW) {
+            int fall_y = (int)floor((double)(wt * 7.5f));
+            for (int y = 0; y < height; ++y) {
+                size_t row = (size_t)y * (size_t)width;
+                int drift = (int)floor((double)(sin((double)(wt * 1.4f + (float)y * 0.18f)) * (2.5f + wind * 2.0f)));
+                for (int x = 0; x < width; ++x) {
+                    unsigned h = cell_hash(x + drift, y - fall_y);
+                    if ((h & 63u) == 0u) {
+                        size_t i = row + (size_t)x;
+                        frame.glyphs[i] = (h & 128u) ? '*' : ((h & 256u) ? '+' : '.');
+                        fg_rgb[i] = lerp_rgb(fg_rgb[i], (TtyRGB){244, 248, 255}, 0.85f);
+                    }
+                }
+            }
+        }
+        if (opts->fireflies > 0.08f) {
+            int y_start = height / 3;
+            for (int y = y_start; y < height - 1; ++y) {
+                size_t row = (size_t)y * (size_t)width;
+                for (int x = 0; x < width; ++x) {
+                    int fx = x + (int)floor((double)(sin((double)(wt * 0.9f + (float)y * 0.4f)) * 2.0f));
+                    int fy = y + (int)floor((double)(cos((double)(wt * 0.7f + (float)x * 0.3f)) * 1.5f));
+                    unsigned h = cell_hash(fx, fy);
+                    if ((h & 511u) == 0u) {
+                        float pulse = 0.5f + 0.5f * (float)sin((double)(wt * 4.5f + (float)(h & 63u)));
+                        if (pulse > 0.35f) {
+                            size_t i = row + (size_t)x;
+                            frame.glyphs[i] = pulse > 0.78f ? '*' : '.';
+                            fg_rgb[i] = lerp_rgb(fg_rgb[i], (TtyRGB){255, 228, 110}, opts->fireflies * pulse);
+                        }
+                    }
                 }
             }
         }

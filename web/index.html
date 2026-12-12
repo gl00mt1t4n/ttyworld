@@ -18,7 +18,8 @@
       <label>Mode <select id="mode"><option value="hybrid2x" selected>Hybrid 2x ASCII</option><option value="pure_ascii">Pure ASCII</option><option value="pixels2x">2x Pixels</option><option value="contours">Contours</option></select></label>
       <label>Codec <select id="codec"><option value="0" selected>Analytical</option><option value="1">Neural int8</option></select></label>
       <label>Density <select id="density"><option value="10" selected>Fine (10px)</option><option value="12">Medium (12px)</option><option value="14">Coarse (14px)</option></select></label>
-      <label>Time <select id="preset"><option value="0" selected>Day</option><option value="1">Sunset</option><option value="2">Night</option></select></label>
+      <label>Time <select id="preset"><option value="3" selected>Live 120x</option><option value="0">Day</option><option value="1">Sunset</option><option value="2">Night</option></select></label>
+      <label>Weather <select id="weather"><option value="-1" selected>Auto (120x)</option><option value="0">Clear</option><option value="1">Cloudy</option><option value="2">Rain</option><option value="3">Storm</option><option value="4">Snow</option></select></label>
       <label>Palette <select id="palette"><option value="0" selected>Full Color</option><option value="1">Golden Sandstone</option><option value="2">Moonlit Indigo</option><option value="3">Amber CRT</option><option value="4">Blueprint</option><option value="5">PICO-8</option></select></label>
       <label>Dither <input id="dither" type="checkbox" checked></label>
       <label>Vibe <select id="vibe"><option value="" selected>Manual</option><option value="taj_golden_hour">Taj Golden Hour</option><option value="tokyo_rain">Rainy Tokyo Alley</option><option value="purdue_autumn">Purdue Autumn</option></select></label>
@@ -34,6 +35,6 @@
     <p id="status" role="status">Starting C renderer…</p>
     </aside>
   </main>
-  <script type="module" src="viewer.js?v=18"></script>
+  <script type="module" src="viewer.js?v=19"></script>
 </body>
 </html>

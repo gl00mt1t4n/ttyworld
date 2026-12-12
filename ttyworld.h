@@ -138,6 +138,35 @@ typedef enum {
     TTY_PAL_PICO8     = 5,
 } TtyPalette;
 
+typedef enum {
+    TTY_WEATHER_CLEAR  = 0,
+    TTY_WEATHER_CLOUDY = 1,
+    TTY_WEATHER_RAIN   = 2,
+    TTY_WEATHER_STORM  = 3,
+    TTY_WEATHER_SNOW   = 4,
+} TtyWeather;
+
+typedef struct {
+    TtyVertex sun_dir;
+    double ambient;
+    double direct;
+    double lamp_scale; /* 0 at midday, 1 at night */
+    TtyRGB sky_top;
+    TtyRGB sky_horizon;
+    int stars;
+    int weather;       /* Resolved TtyWeather (0..4) */
+    float wind;        /* Wind speed/slant [0.15, 1.2] */
+    float clouds;      /* Cloud cover [0, 1] */
+    float fireflies;   /* Dusk/night firefly intensity [0, 1] */
+    float lightning;   /* Brief storm lightning flash [0, 1] */
+    float hour;        /* Simulated 24h clock [0, 24) */
+} TtySkyState;
+
+/* Compute deterministic 120x time-of-day & dynamic weather state (zero allocations).
+   time_mode: 0=Day, 1=Sunset, 2=Night, 3=Live 120x cycle (12 min = 24h).
+   weather_mode: -1=Auto-evolving weather, 0..4=Fixed TtyWeather. */
+void tty_sim_sky(double real_seconds, int time_mode, int weather_mode, TtySkyState *out);
+
 typedef struct {
     int enable_ssao;       /* 1: depth-buffer ambient occlusion in crevices. */
     int enable_fog;        /* 1: distance fog + vertical sky gradient. */
@@ -153,6 +182,12 @@ typedef struct {
     float bloom_intensity; /* Halo glow gain, e.g. 0.55 */
     int dither;            /* 1: Bayer 4x4 ordered dithering on shading & palettes. */
     int palette;           /* TtyPalette (0 = full RGB, 1..5 = curated retro palettes). */
+    int weather;           /* TtyWeather (0=Clear, 1=Cloudy, 2=Rain, 3=Storm, 4=Snow). */
+    float weather_time;    /* Real elapsed seconds for clouds, rain, snow, fireflies. */
+    float wind;            /* Wind slant/speed [0, 1.5]. */
+    float sky_clouds;      /* Cloud cover [0, 1]. */
+    float fireflies;       /* Dusk/night fireflies [0, 1]. */
+    float lightning;       /* Storm flash [0, 1]. */
 } TtyPostOptions;
 
 /* Pure screen-space SSAO, distance fog, sky gradient, and ASCII bloom.

@@ -451,6 +451,22 @@ int main(void) {
         tty_render_shaped(f2, mesh, overhead, light, NULL, (TtySubBuffer){s_depth, s_faces, s_rgb}, fg_chunk, bg_chunk, &sop_chunk);
         assert(memcmp(g_plain, g_chunk, 64) == 0);
         assert(memcmp(fg_plain, fg_chunk, sizeof fg_plain) == 0);
+
+        /* Live 120x sky simulation & dynamic weather (rain, snow, clouds, fireflies) run zero-alloc. */
+        TtySkyState sk_day, sk_night;
+        tty_sim_sky(0.0, 3, -1, &sk_day);
+        tty_sim_sky(200.0, 3, -1, &sk_night);
+        assert(sk_day.hour >= 0.0f && sk_day.hour < 24.0f && sk_day.hour != sk_night.hour);
+        TtyPostOptions wpop = {
+            .enable_ssao = 1, .enable_fog = 1, .enable_bloom = 1,
+            .fog_start = 1.0f, .fog_end = 10.0f,
+            .sky_top = sk_night.sky_top, .sky_horizon = sk_night.sky_horizon,
+            .sky_stars = 1, .weather = TTY_WEATHER_RAIN, .weather_time = 2.5f,
+            .wind = 0.8f, .sky_clouds = 0.8f, .fireflies = 0.6f, .lightning = 0.5f,
+        };
+        tty_postprocess(f2, fg_chunk, bg_chunk, (TtyPostBuffer){br, bgc, bb}, &wpop);
+        wpop.weather = TTY_WEATHER_SNOW;
+        tty_postprocess(f2, fg_chunk, bg_chunk, (TtyPostBuffer){br, bgc, bb}, &wpop);
     }
 
     rendering = 0;

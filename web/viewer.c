@@ -35,6 +35,8 @@ static TtyTemporalHistory temporal_hist = {
 static TtyScenePreset active_preset;
 static int has_preset;
 static TtyVertex moved_pos;
+static float last_sim_hour = 13.0f;
+static int last_sim_weather = 0;
 static double shadow_depth[128 * 128];
 static ObjMesh models[2];
 static TtyChunk chunk_buf[2][TTY_MAX_CHUNKS];
@@ -146,6 +148,8 @@ EXPORT(move_player) void move_player(double x, double y, double z,
 EXPORT(moved_x) double moved_x(void) { return moved_pos.x; }
 EXPORT(moved_y) double moved_y(void) { return moved_pos.y; }
 EXPORT(moved_z) double moved_z(void) { return moved_pos.z; }
+EXPORT(sim_hour) float sim_hour(void) { return last_sim_hour; }
+EXPORT(sim_weather) int sim_weather(void) { return last_sim_weather; }
 
 EXPORT(render_shaped) void render_shaped(int cols, int rows, double aspect,
                                          double yaw, double pitch, double distance,
@@ -156,7 +160,7 @@ EXPORT(render_shaped) void render_shaped(int cols, int rows, double aspect,
                                          int taa_enabled, int use_neural,
                                          double style_slider, double style_strength,
                                          int half_block, int present_mode,
-                                         int palette, int dither) {
+                                         int palette, int dither, int weather_mode) {
     if (cols <= 0 || rows <= 0 || cols > out_cells / rows || !(aspect > 0)) return;
     if (cols * TTY_SUB_X > cells / (rows * TTY_SUB_Y)) return;
     TtyMesh mesh = current();
@@ -164,9 +168,14 @@ EXPORT(render_shaped) void render_shaped(int cols, int rows, double aspect,
                       .glyphs = out_glyphs, .depth = out_depth, .faces = NULL};
     TtyView view = {yaw, pitch, distance, {x, y, z}};
 
-    /* preset: 0=day, 1=sunset (golden hour), 2=night; overridden when VLM preset loaded */
-    double sun_x = -2.5, sun_y = 3.2, sun_z = -1.8;
-    TtyLights lights = {.sun = {sun_x, sun_y, sun_z}, .ambient = 0.06, .direct = 0.60};
+    TtySkyState sky;
+    tty_sim_sky(time_phase, preset, weather_mode, &sky);
+    last_sim_hour = sky.hour;
+    last_sim_weather = sky.weather;
+
+    /* preset: 0=day, 1=sunset, 2=night, 3=Live 120x; overridden when VLM preset loaded */
+    double sun_x = sky.sun_dir.x, sun_y = sky.sun_dir.y, sun_z = sky.sun_dir.z;
+    TtyLights lights = {.sun = sky.sun_dir, .ambient = sky.ambient, .direct = sky.direct};
     TtyPointLight lanterns[4];
     double s_rad = model_extent[active] * 0.28;
     if (s_rad < 0.8) s_rad = 0.8;
@@ -176,29 +185,22 @@ EXPORT(render_shaped) void render_shaped(int cols, int rows, double aspect,
     if (has_preset) {
         lights = active_preset.lights;
         sun_x = lights.sun.x; sun_y = lights.sun.y; sun_z = lights.sun.z;
-    } else if (preset == 1) {
-        sun_x = -4.0; sun_y = 1.05; sun_z = -2.2;
-        lanterns[0] = (TtyPointLight){{-s_rad, 0.4, -s_rad}, 1.8 * flick0, {255, 175, 70}};
-        lanterns[1] = (TtyPointLight){{ s_rad, 0.4, -s_rad}, 1.8 * flick1, {255, 175, 70}};
-        lanterns[2] = (TtyPointLight){{-s_rad, 0.6,  s_rad * 0.5}, 1.4 * flick1, {255, 165, 65}};
-        lanterns[3] = (TtyPointLight){{ s_rad, 0.6,  s_rad * 0.5}, 1.4 * flick0, {255, 165, 65}};
-        lights = (TtyLights){.sun = {sun_x, sun_y, sun_z}, .ambient = 0.05, .direct = 0.56,
-                             .lamp = {0.0, 0.8, 0.0}, .lamp_power = 0.8,
-                             .extra_lamps = lanterns, .extra_lamp_count = 4};
-    } else if (preset == 2) {
-        lanterns[0] = (TtyPointLight){{-s_rad, 0.5, -s_rad}, 4.2 * flick0, {255, 170, 65}};
-        lanterns[1] = (TtyPointLight){{ s_rad, 0.5, -s_rad}, 4.2 * flick1, {255, 170, 65}};
-        lanterns[2] = (TtyPointLight){{-s_rad, 0.8,  s_rad * 0.5}, 3.6 * flick1, {255, 160, 60}};
-        lanterns[3] = (TtyPointLight){{ s_rad, 0.8,  s_rad * 0.5}, 3.6 * flick0, {255, 160, 60}};
-        lights = (TtyLights){.sun = {0.0, 1.0, 0.0}, .ambient = 0.04, .direct = 0.0,
-                             .lamp = {0.0, 1.2, -0.8}, .lamp_power = 4.0,
-                             .extra_lamps = lanterns, .extra_lamp_count = 4};
+    } else if (sky.lamp_scale > 0.05) {
+        double lp = sky.lamp_scale;
+        lanterns[0] = (TtyPointLight){{-s_rad, 0.5, -s_rad}, 4.2 * lp * flick0, {255, 172, 68}};
+        lanterns[1] = (TtyPointLight){{ s_rad, 0.5, -s_rad}, 4.2 * lp * flick1, {255, 172, 68}};
+        lanterns[2] = (TtyPointLight){{-s_rad, 0.7,  s_rad * 0.5}, 3.6 * lp * flick1, {255, 162, 62}};
+        lanterns[3] = (TtyPointLight){{ s_rad, 0.7,  s_rad * 0.5}, 3.6 * lp * flick0, {255, 162, 62}};
+        lights.lamp = (TtyVertex){0.0, 1.1, -0.6};
+        lights.lamp_power = 4.0 * lp;
+        lights.extra_lamps = lanterns;
+        lights.extra_lamp_count = 4;
     }
 
     const TtySunPass *sun_ptr = NULL;
     if (lights.direct > 0.0) {
-        if (shadow_version != mesh_version ||
-            shadow_sun_x != sun_x || shadow_sun_y != sun_y || shadow_sun_z != sun_z) {
+        double sun_delta = fabs(sun_x - shadow_sun_x) + fabs(sun_y - shadow_sun_y) + fabs(sun_z - shadow_sun_z);
+        if (shadow_version != mesh_version || sun_delta > 0.25) {
             cached_sun = tty_shadow(mesh, lights.sun,
                                     (TtyShadow){shadow_depth, 128, model_extent[active]});
             shadow_version = mesh_version;
@@ -209,14 +211,8 @@ EXPORT(render_shaped) void render_shaped(int cols, int rows, double aspect,
         sun_ptr = &cached_sun;
     }
 
-    TtyRGB sky_top = has_preset ? active_preset.post.sky_top
-                   : (preset == 2 ? (TtyRGB){4, 8, 22}
-                    : preset == 1 ? (TtyRGB){34, 22, 48}
-                                  : (TtyRGB){12, 26, 52});
-    TtyRGB sky_horizon = has_preset ? active_preset.post.sky_horizon
-                       : (preset == 2 ? (TtyRGB){14, 22, 46}
-                        : preset == 1 ? (TtyRGB){142, 76, 48}
-                                      : (TtyRGB){62, 92, 128});
+    TtyRGB sky_top = has_preset ? active_preset.post.sky_top : sky.sky_top;
+    TtyRGB sky_horizon = has_preset ? active_preset.post.sky_horizon : sky.sky_horizon;
 
     TtySubBuffer sub = {depth, faces, sub_rgb};
     TtyShapeOptions opts = {
@@ -264,17 +260,19 @@ EXPORT(render_shaped) void render_shaped(int cols, int rows, double aspect,
                 .ssao_radius = ext * 0.08f > 0.25f ? (ext * 0.08f < 3.0f ? ext * 0.08f : 3.0f) : 0.25f,
                 .fog_start = fog_s,
                 .fog_end = fog_e,
-                .sky_top = preset == 2 ? (TtyRGB){4, 8, 22}
-                         : preset == 1 ? (TtyRGB){34, 22, 48}
-                                       : (TtyRGB){12, 26, 52},
-                .sky_horizon = preset == 2 ? (TtyRGB){14, 22, 46}
-                             : preset == 1 ? (TtyRGB){142, 76, 48}
-                                           : (TtyRGB){62, 92, 128},
-                .sky_stars = (preset == 2),
-                .bloom_threshold = preset == 2 ? 0.48f : 0.68f,
-                .bloom_intensity = preset == 2 ? 0.80f : 0.45f,
+                .sky_top = sky_top,
+                .sky_horizon = sky_horizon,
+                .sky_stars = sky.stars,
+                .bloom_threshold = sky.stars ? 0.48f : 0.68f,
+                .bloom_intensity = sky.stars ? 0.80f : 0.45f,
                 .dither = dither,
                 .palette = palette,
+                .weather = sky.weather,
+                .weather_time = (float)time_phase,
+                .wind = sky.wind,
+                .sky_clouds = (preset == 3 || weather_mode != 0) ? sky.clouds : 0.0f,
+                .fireflies = (preset == 3 || weather_mode != 0) ? sky.fireflies : 0.0f,
+                .lightning = sky.lightning,
             };
         }
         TtyRGB *post_bg = (dual_color && present_mode != TTY_PRESENT_PURE_ASCII) ? out_bg : NULL;
