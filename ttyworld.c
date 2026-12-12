@@ -17,7 +17,20 @@ typedef struct {
     TtyRGB *rgb;
     Camera camera;
     TtyVertex normal;
+    TtyRGB albedo;
 } Shading;
+
+static inline TtyRGB unpack565(unsigned short c) {
+    if (!c) return (TtyRGB){0, 0, 0};
+    unsigned r = (c >> 11) & 31u;
+    unsigned g = (c >> 5) & 63u;
+    unsigned b = c & 31u;
+    return (TtyRGB){
+        (unsigned char)((r << 3) | (r >> 2)),
+        (unsigned char)((g << 2) | (g >> 4)),
+        (unsigned char)((b << 3) | (b >> 2)),
+    };
+}
 
 static double dot(TtyVertex a, TtyVertex b) {
     return a.x*b.x + a.y*b.y + a.z*b.z;
@@ -92,9 +105,26 @@ static char shade(TtyFrame f, const Shading *s, int x, int y, double depth, size
             }
         }
     }
-    if (s->rgb) s->rgb[i] = (TtyRGB){(unsigned char)(255*fmin(1, 0.25 + base + lamp + er)),
-                                     (unsigned char)(255*fmin(1, 0.30 + base + 0.6*lamp + eg)),
-                                     (unsigned char)(255*fmin(1, 0.40 + base + 0.25*lamp + eb))};
+    if (s->rgb) {
+        if (s->albedo.r | s->albedo.g | s->albedo.b) {
+            double ar = s->albedo.r * (1.0 / 255.0);
+            double ag = s->albedo.g * (1.0 / 255.0);
+            double ab = s->albedo.b * (1.0 / 255.0);
+            double sun_l = 0.28 + base * 1.15;
+            double lr = ar * (sun_l + lamp) + er * ar;
+            double lg = ag * (sun_l + 0.65 * lamp) + eg * ag;
+            double lb = ab * (sun_l + 0.30 * lamp) + eb * ab;
+            s->rgb[i] = (TtyRGB){
+                (unsigned char)(255.0 * fmin(1.0, lr)),
+                (unsigned char)(255.0 * fmin(1.0, lg)),
+                (unsigned char)(255.0 * fmin(1.0, lb)),
+            };
+        } else {
+            s->rgb[i] = (TtyRGB){(unsigned char)(255*fmin(1, 0.25 + base + lamp + er)),
+                                 (unsigned char)(255*fmin(1, 0.30 + base + 0.6*lamp + eg)),
+                                 (unsigned char)(255*fmin(1, 0.40 + base + 0.25*lamp + eb))};
+        }
+    }
     if (s->lights.glyph_ramp)
         return s->lights.glyph_ramp[(int)(fmin(1, base + lamp + elum) * 255 + 0.5)];
     const char ramp[] = ".:-=+*#%@";
@@ -184,6 +214,7 @@ static void draw(TtyFrame frame, TtyMesh mesh, Camera camera, Shading *shading) 
             TtyVertex n = unit(cross(sub(tri[1], tri[0]), sub(tri[2], tri[0])));
             if (dot(n, sub(eye, tri[0])) < 0) n = (TtyVertex){-n.x,-n.y,-n.z};
             shading->normal = n;
+            shading->albedo = unpack565(t.color565);
         }
         for (int j = 0; j < 3; ++j) {
             TtyVertex v = tri[j];
@@ -946,6 +977,7 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
                     TtyVertex n = unit(cross(sub(v1, v0), sub(v2, v0)));
                     if (dot(n, sub(eye, v0)) < 0) n = (TtyVertex){-n.x, -n.y, -n.z};
                     s.normal = n;
+                    s.albedo = unpack565(t.color565);
                 }
                 (void)shade(sub_frame, &s, x, y, d, i);
             }
@@ -994,16 +1026,18 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
                 unsigned ft = td > 0.0 ? sbuf.faces[it] : ~0u;
                 unsigned fb = bd > 0.0 ? sbuf.faces[ib] : ~0u;
 
-                /* Apply subtle material color tint (+ animated water sky-reflection shimmer). */
+                /* Apply subtle material color tint only when triangle has no explicit RGB albedo. */
                 if (ft < mesh.count && mesh.triangles[ft].material > TTY_MAT_DEFAULT &&
                     mesh.triangles[ft].material <= TTY_MAT_ATMO) {
                     unsigned m0 = mesh.triangles[ft].material;
-                    TtyRGB tint = k_mat_tints[m0];
-                    ct = (TtyRGB){
-                        (unsigned char)((ct.r * 3u + (ct.r * tint.r) / 255u) >> 2),
-                        (unsigned char)((ct.g * 3u + (ct.g * tint.g) / 255u) >> 2),
-                        (unsigned char)((ct.b * 3u + (ct.b * tint.b) / 255u) >> 2),
-                    };
+                    if (!mesh.triangles[ft].color565) {
+                        TtyRGB tint = k_mat_tints[m0];
+                        ct = (TtyRGB){
+                            (unsigned char)((ct.r * 3u + (ct.r * tint.r) / 255u) >> 2),
+                            (unsigned char)((ct.g * 3u + (ct.g * tint.g) / 255u) >> 2),
+                            (unsigned char)((ct.b * 3u + (ct.b * tint.b) / 255u) >> 2),
+                        };
+                    }
                     if (m0 == TTY_MAT_WATER && use_sky) {
                         float wave = 0.16f + 0.08f * (float)sin((double)(cx * 0.6f + cy * 1.1f + opts->time_phase * 2.8f));
                         ct = lerp_rgb(ct, opts->sky_horizon, wave);
@@ -1012,12 +1046,14 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
                 if (fb < mesh.count && mesh.triangles[fb].material > TTY_MAT_DEFAULT &&
                     mesh.triangles[fb].material <= TTY_MAT_ATMO) {
                     unsigned m1 = mesh.triangles[fb].material;
-                    TtyRGB tint = k_mat_tints[m1];
-                    cb = (TtyRGB){
-                        (unsigned char)((cb.r * 3u + (cb.r * tint.r) / 255u) >> 2),
-                        (unsigned char)((cb.g * 3u + (cb.g * tint.g) / 255u) >> 2),
-                        (unsigned char)((cb.b * 3u + (cb.b * tint.b) / 255u) >> 2),
-                    };
+                    if (!mesh.triangles[fb].color565) {
+                        TtyRGB tint = k_mat_tints[m1];
+                        cb = (TtyRGB){
+                            (unsigned char)((cb.r * 3u + (cb.r * tint.r) / 255u) >> 2),
+                            (unsigned char)((cb.g * 3u + (cb.g * tint.g) / 255u) >> 2),
+                            (unsigned char)((cb.b * 3u + (cb.b * tint.b) / 255u) >> 2),
+                        };
+                    }
                     if (m1 == TTY_MAT_WATER && use_sky) {
                         float wave = 0.16f + 0.08f * (float)sin((double)(cx * 0.6f + (cy + 0.5f) * 1.1f + opts->time_phase * 2.8f));
                         cb = lerp_rgb(cb, opts->sky_horizon, wave);
@@ -1031,13 +1067,18 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
                     continue;
                 }
 
-                /* Hybrid 2x: 2x half-block on silhouettes & vertical splits; calm tonal ASCII inside. */
-                int v_split = (td <= 0.0 || bd <= 0.0) || (fabs(td - bd) > 0.045 * dmax);
+                /* Hybrid 2x: 2x half-block on near silhouettes & crisp edges; calm tonal ASCII
+                   on smooth interiors AND distant micro-geometry (prevents far-away blocky shimmer). */
+                double dist_c = 1.0 / dmax;
+                float far_t = clamp01((float)((dist_c - 7.0) * 0.055));
+                int sil_split = (td <= 0.0 || bd <= 0.0);
+                int depth_split = (!sil_split && dist_c < 14.0 && fabs(td - bd) > (0.045 + 0.06 * far_t) * dmax);
                 int dr_i = (int)ct.r - (int)cb.r; if (dr_i < 0) dr_i = -dr_i;
                 int dg_i = (int)ct.g - (int)cb.g; if (dg_i < 0) dg_i = -dg_i;
                 int db_i = (int)ct.b - (int)cb.b; if (db_i < 0) db_i = -db_i;
                 int cdiff = dr_i + dg_i + db_i;
-                if (v_split || cdiff > 40) {
+                int cdiff_thresh = 40 + (int)(far_t * 85.0f);
+                if (sil_split || depth_split || cdiff > cdiff_thresh) {
                     if (frame.glyphs) frame.glyphs[idx] = TTY_GLYPH_HALF_TOP;
                     if (fg_rgb) fg_rgb[idx] = ct;
                     if (bg_rgb) bg_rgb[idx] = cb;
@@ -1124,6 +1165,7 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
                     TtyVertex n = unit(cross(sub(v1, v0), sub(v2, v0)));
                     if (dot(n, sub(eye, v0)) < 0) n = (TtyVertex){-n.x, -n.y, -n.z};
                     s.normal = n;
+                    s.albedo = unpack565(t.color565);
                 }
                 (void)shade(sub_frame, &s, x, y, d, i);
             }

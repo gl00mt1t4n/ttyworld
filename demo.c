@@ -11,16 +11,16 @@ static const TtyVertex cube_vertices[] = {
     {-1,-1, 1}, {1,-1, 1}, {1,1, 1}, {-1,1, 1},
 };
 static const TtyTriangle cube_faces[] = {
-    {0,1,2,'#',0}, {0,2,3,'#',0}, {4,5,6,'#',0}, {4,6,7,'#',0},
-    {0,4,7,'+',0}, {0,7,3,'+',0}, {1,5,6,'+',0}, {1,6,2,'+',0},
-    {0,1,5,'=',0}, {0,5,4,'=',0}, {3,2,6,'=',0}, {3,6,7,'=',0},
+    {0,1,2,'#',0,0}, {0,2,3,'#',0,0}, {4,5,6,'#',0,0}, {4,6,7,'#',0,0},
+    {0,4,7,'+',0,0}, {0,7,3,'+',0,0}, {1,5,6,'+',0,0}, {1,6,2,'+',0,0},
+    {0,1,5,'=',0,0}, {0,5,4,'=',0,0}, {3,2,6,'=',0,0}, {3,6,7,'=',0,0},
 };
 static const TtyVertex wedge_vertices[] = {
     {-1,-1,-1}, {1,-1,-1}, {1,1,-1}, {-1,-1,1}, {1,-1,1}, {1,1,1},
 };
 static const TtyTriangle wedge_faces[] = {
-    {0,1,2,'#',0}, {3,4,5,'#',0}, {0,1,4,'=',0}, {0,4,3,'=',0},
-    {1,2,5,'+',0}, {1,5,4,'+',0}, {0,2,5,'=',0}, {0,5,3,'=',0},
+    {0,1,2,'#',0,0}, {3,4,5,'#',0,0}, {0,1,4,'=',0,0}, {0,4,3,'=',0,0},
+    {1,2,5,'+',0,0}, {1,5,4,'+',0,0}, {0,2,5,'=',0,0}, {0,5,3,'=',0,0},
 };
 
 void benchmark(TtyMesh mesh, int clear_only, const TtyLights *lights);
@@ -130,8 +130,8 @@ int main(int argc, char **argv) {
         vertices[n+1] = (TtyVertex){5,-1,-4};
         vertices[n+2] = (TtyVertex){5,-1,4};
         vertices[n+3] = (TtyVertex){-5,-1,4};
-        faces[mesh.count] = (TtyTriangle){n,n+1,n+2,'.',0};
-        faces[mesh.count+1] = (TtyTriangle){n,n+2,n+3,'.',0};
+        faces[mesh.count] = (TtyTriangle){n,n+1,n+2,'.',0,0};
+        faces[mesh.count+1] = (TtyTriangle){n,n+2,n+3,'.',0,0};
         mesh = (TtyMesh){vertices, faces, mesh.count + 2};
     }
     if (dump) {

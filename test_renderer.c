@@ -33,7 +33,7 @@ int main(void) {
         {-0.75,-0.5,1}, {3,-2,4}, {-0.75,0.75,1},
         {-3,-2,4}, {0.75,-0.5,1}, {-3,3,4},
     };
-    TtyTriangle order[] = {{0,1,2,'A',0}, {3,4,5,'B',0}};
+    TtyTriangle order[] = {{0,1,2,'A',0,0}, {3,4,5,'B',0,0}};
     draw(f, crossing, order, 2);
     assert(f.glyphs[5 * 8 + 2] == 'A' && f.glyphs[5 * 8 + 5] == 'B');
     memcpy(forward, f.glyphs, sizeof forward);
@@ -42,7 +42,7 @@ int main(void) {
     assert(memcmp(forward, f.glyphs, sizeof forward) == 0);
 
     const TtyVertex square[] = {{-1,-1,2}, {1,-1,2}, {1,1,2}, {-1,1,2}};
-    TtyTriangle halves[] = {{0,1,2,'L',0}, {0,2,3,'R',0}};
+    TtyTriangle halves[] = {{0,1,2,'L',0,0}, {0,2,3,'R',0,0}};
     draw(f, square, halves, 2);
     for (int y = 0; y < 8; ++y)
         for (int x = 0; x < 8; ++x)
@@ -52,7 +52,7 @@ int main(void) {
     draw(f, square, halves, 2);
     assert(memcmp(forward, f.glyphs, sizeof forward) == 0);
 
-    const TtyTriangle one[] = {{0,1,2,'#',0}};
+    const TtyTriangle one[] = {{0,1,2,'#',0,0}};
     const TtyVertex clipped[] = {{-0.5,-0.5,1}, {0.5,-0.5,1}, {0,0.7,-1}};
     draw(f, clipped, one, 1);
     assert(f.glyphs[4 * 8 + 4] == '#' && f.glyphs[7 * 8 + 4] == ' ');
@@ -70,7 +70,7 @@ int main(void) {
     }
     const TtyVertex ground[] = {{-2,0,-2}, {2,0,-2}, {2,0,2}, {-2,0,2},
                                    {-.75,1,-.75}, {.75,1,-.75}, {.75,1,.75}, {-.75,1,.75}};
-    const TtyTriangle scene[] = {{0,1,2,'.',0}, {0,2,3,'.',0}, {4,5,6,'#',0}, {4,6,7,'#',0}};
+    const TtyTriangle scene[] = {{0,1,2,'.',0,0}, {0,2,3,'.',0,0}, {4,5,6,'#',0,0}, {4,6,7,'#',0,0}};
     TtyMesh mesh = {ground, scene, 4};
     TtyView overhead = {.pitch = -1.5707963267948966, .distance = 4};
     double shadow_depth[128 * 128];
@@ -254,8 +254,8 @@ int main(void) {
 
         /* 2. Two identical quads with different materials pick from their respective alphabets. */
         const TtyVertex quad_v[] = {{-2, -2, 2}, {2, -2, 2}, {2, 2, 2}, {-2, 2, 2}};
-        TtyTriangle water_t[] = {{0, 1, 2, '#', TTY_MAT_WATER}, {0, 2, 3, '#', TTY_MAT_WATER}};
-        TtyTriangle foliage_t[] = {{0, 1, 2, '#', TTY_MAT_FOLIAGE}, {0, 2, 3, '#', TTY_MAT_FOLIAGE}};
+        TtyTriangle water_t[] = {{0, 1, 2, '#', TTY_MAT_WATER, 0}, {0, 2, 3, '#', TTY_MAT_WATER, 0}};
+        TtyTriangle foliage_t[] = {{0, 1, 2, '#', TTY_MAT_FOLIAGE, 0}, {0, 2, 3, '#', TTY_MAT_FOLIAGE, 0}};
         TtyMesh water_m = {quad_v, water_t, 2};
         TtyMesh foliage_m = {quad_v, foliage_t, 2};
         double s_depth[8 * TTY_SUB_X * 8 * TTY_SUB_Y];
@@ -391,8 +391,8 @@ int main(void) {
             {-2, 0, 1.5}, {2, 0, 1.5}, {2, 0.15, 1.5}, {-2, 0.15, 1.5},
         };
         TtyTriangle wt[] = {
-            {0, 1, 2, '#', 0}, {0, 2, 3, '#', 0},
-            {4, 5, 6, '.', 0}, {4, 6, 7, '.', 0},
+            {0, 1, 2, '#', 0, 0}, {0, 2, 3, '#', 0, 0},
+            {4, 5, 6, '.', 0, 0}, {4, 6, 7, '.', 0, 0},
         };
         TtyMesh wmesh = {wv, wt, 4};
 

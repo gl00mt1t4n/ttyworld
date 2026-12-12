@@ -13,7 +13,8 @@ typedef enum {
 } TtyMaterial;
 
 typedef struct { double x, y, z; } TtyVertex;
-typedef struct { unsigned a, b, c; char glyph; unsigned char material; } TtyTriangle;
+typedef struct { unsigned char r, g, b; } TtyRGB;
+typedef struct { unsigned a, b, c; char glyph; unsigned char material; unsigned short color565; } TtyTriangle;
 typedef struct {
     const TtyVertex *vertices;
     const TtyTriangle *triangles;
@@ -36,7 +37,6 @@ void tty_clear(TtyFrame frame);
 /* Input positions are finite; mesh indices refer to valid vertices. */
 void tty_draw(TtyFrame frame, TtyMesh mesh, TtyView view);
 
-typedef struct { unsigned char r, g, b; } TtyRGB;
 typedef struct {
     TtyVertex pos;
     double power;

@@ -50,6 +50,36 @@ static unsigned char material_from_name(Span name) {
     return TTY_MAT_DEFAULT;
 }
 
+static int hex_val(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+    if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+    return -1;
+}
+
+/* Optional inline hex albedo suffix in usemtl: e.g. fabric_rgb_b82824 -> RGB565 */
+static unsigned short color565_from_name(Span name) {
+    for (const char *p = name.p; p + 11 <= name.end; ++p) {
+        if (p[0] == '_' && lower_ascii(p[1]) == 'r' && lower_ascii(p[2]) == 'g' &&
+            lower_ascii(p[3]) == 'b' && p[4] == '_') {
+            int h[6];
+            int ok = 1;
+            for (int k = 0; k < 6; ++k) {
+                h[k] = hex_val(p[5 + k]);
+                if (h[k] < 0) { ok = 0; break; }
+            }
+            if (ok) {
+                unsigned r = (unsigned)((h[0] << 4) | h[1]);
+                unsigned g = (unsigned)((h[2] << 4) | h[3]);
+                unsigned b = (unsigned)((h[4] << 4) | h[5]);
+                unsigned short c = (unsigned short)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
+                return c ? c : 1u;
+            }
+        }
+    }
+    return 0;
+}
+
 static int sign(Span *s) {
     if (s->p < s->end && (*s->p == '-' || *s->p == '+')) return *s->p++ == '-' ? -1 : 1;
     return 1;
@@ -97,6 +127,7 @@ size_t obj_parse(ObjMesh *mesh, const char *text, size_t size) {
     if (size > OBJ_BYTES) return 1;
     size_t line_no = 1, nv = 0, nt = 0;
     unsigned char current_mat = TTY_MAT_DEFAULT;
+    unsigned short current_col = 0;
     Span input = {text, text + size};
     while (input.p < input.end) {
         const char *start = input.p;
@@ -116,8 +147,11 @@ size_t obj_parse(ObjMesh *mesh, const char *text, size_t size) {
                 !index_for(word(&line), nv, &t->c) || !equals(word(&line), "")) return line_no;
             t->glyph = '#';
             t->material = current_mat;
+            t->color565 = current_col;
         } else if (equals(kind, "usemtl")) {
-            current_mat = material_from_name(word(&line));
+            Span mname = word(&line);
+            current_mat = material_from_name(mname);
+            current_col = color565_from_name(mname);
         } else if (!equals(kind, "") && !equals(kind, "o") && !equals(kind, "g") &&
                    !equals(kind, "s") && !equals(kind, "mtllib") &&
                    !equals(kind, "vt") && !equals(kind, "vn")) return line_no;
