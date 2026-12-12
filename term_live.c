@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "ttyworld.h"
 
+#include <errno.h>
 #include <math.h>
 #include <signal.h>
 #include <stdio.h>
@@ -27,6 +28,20 @@ static double mono_sec(void) {
 static void sleep_ms(int ms) {
     struct timespec req = {ms / 1000, (long)(ms % 1000) * 1000000L};
     nanosleep(&req, NULL);
+}
+
+static void write_all(int fd, const char *buf, size_t len) {
+    size_t off = 0;
+    while (off < len) {
+        ssize_t w = write(fd, buf + off, len - off);
+        if (w > 0) {
+            off += (size_t)w;
+        } else if (w < 0 && (errno == EINTR || errno == EAGAIN)) {
+            continue;
+        } else {
+            break;
+        }
+    }
 }
 
 static inline char *put_str(char *p, const char *s) {
@@ -418,8 +433,7 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent) {
             rows + 1, label, mode_names[present_mode], fps,
             preset_names[preset], style_names[style_mode]);
 
-        ssize_t written = write(STDOUT_FILENO, out_buf, pos);
-        (void)written;
+        write_all(STDOUT_FILENO, out_buf, pos);
         sleep_ms(10);
     }
 
