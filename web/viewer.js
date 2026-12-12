@@ -85,6 +85,8 @@ function resetView() {
     camera = {...metricScene.spawn};
   } else if (selected === 'observatory' || selected === 'observatory_hd') {
     camera = {yaw: 0, pitch: .04, distance: 0, x: 0, y: 1.65, z: -8};
+  } else if (selected === 'sponza') {
+    camera = {yaw: -1.57, pitch: .06, distance: 0, x: -8.5, y: 2.2, z: 0};
   } else if (selected === 'taj_mahal_hd') {
     camera = {yaw: 0, pitch: .08, distance: 0, x: 0, y: -.35, z: -4.2};
   } else if (selected === 'taj_mahal') {
@@ -287,7 +289,7 @@ async function choose(name, localFile) {
     const bytes = new Uint8Array(await source.arrayBuffer());
     if (id !== request) return;
     const fetched = probe && now();
-    const worldCoordinates = !localFile && (nextMetricScene !== undefined || name === 'observatory' || name === 'observatory_hd' || name === 'taj_mahal' || name === 'taj_mahal_hd');
+    const worldCoordinates = !localFile && (nextMetricScene !== undefined || name === 'observatory' || name === 'observatory_hd' || name === 'taj_mahal' || name === 'taj_mahal_hd' || name === 'sponza');
     loadMesh(wasm, bytes, worldCoordinates);
     const parsed = probe && now();
     floor = name === 'observatory' ? observatoryFloor(wasm) : null;

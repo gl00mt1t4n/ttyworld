@@ -138,7 +138,9 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
     double walk_speed = model_extent * 0.9;
     if (walk_speed < 1.2) walk_speed = 1.2;
     TtyView view;
-    if (is_hd_obs) {
+    if (is_hd_obs == 2) {
+        view = (TtyView){.yaw = -1.57, .pitch = 0.06, .distance = 0.0, .target = {-8.5, 2.2, 0.0}};
+    } else if (is_hd_obs) {
         view = (TtyView){.yaw = 0.0, .pitch = 0.04, .distance = 0.0, .target = {0.0, 1.65, -8.0}};
     } else if (is_hd_taj) {
         view = (TtyView){.yaw = 0.0, .pitch = 0.08, .distance = 0.0, .target = {0.0, -0.35, -4.2}};

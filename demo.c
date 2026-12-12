@@ -115,7 +115,8 @@ int main(int argc, char **argv) {
     lit |= color | shaped;
     int is_hd_taj = path && strstr(path, "taj_mahal_hd") != NULL;
     int is_hd_obs = path && strstr(path, "observatory_hd") != NULL;
-    int keep_world = (live || dump) && (is_hd_taj || is_hd_obs || (path && strstr(path, "observatory") != NULL));
+    int is_sponza = path && strstr(path, "sponza") != NULL;
+    int keep_world = (live || dump) && (is_hd_taj || is_hd_obs || is_sponza || (path && strstr(path, "observatory") != NULL));
     ObjMesh *loaded = path ? load_obj(path, !keep_world) : NULL;
     if (path && !loaded) return 1;
     if (loaded) mesh = (TtyMesh){loaded->vertices, loaded->triangles, loaded->triangles_used};
@@ -248,7 +249,7 @@ int main(int argc, char **argv) {
                 if (r > ext) ext = r;
             }
         }
-        int rc = run_terminal_live(mesh, path ? path : "scene", ext, is_hd_taj, is_hd_obs);
+        int rc = run_terminal_live(mesh, path ? path : "scene", ext, is_hd_taj, is_sponza ? 2 : is_hd_obs);
         free(loaded);
         return rc;
     }
