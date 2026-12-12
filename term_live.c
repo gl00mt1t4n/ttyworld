@@ -152,8 +152,11 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
     fputs("\033[?1049h\033[?25l\033[?1002h\033[?1006h\033[>11u\033[2J", stdout);
     fflush(stdout);
 
-    /* Universal natural human walking speed (2.6 m/s) across all scenes. */
-    const double walk_speed = 2.6;
+    /* Universal walking/sprint/fly speeds (exact parity with browser). */
+    const double walk_speed = 4.8;
+    const double sprint_speed = 9.2;
+    const double fly_speed = 14.0;
+    const double fly_sprint_speed = 26.0;
     TtyView view;
     if (is_hd_obs == 3) {
         view = (TtyView){.yaw = 0.0, .pitch = 0.16, .distance = 0.0, .target = {0.0, 1.75, -42.0}};
@@ -170,6 +173,49 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
     double floor_y = view.target.y;
     double vel_x = 0.0, vel_y = 0.0, vel_z = 0.0;
     int on_ground = 1, jumps_used = 0, flying = 0, prev_space = 0;
+    int sprinting = 0, prev_w = 0;
+    double last_w_tap = -10.0;
+
+    /* Pre-bake 28x14 top-down ASCII radar minimap from loaded mesh (toggled via M). */
+    enum { MAP_W = 28, MAP_H = 14 };
+    char map_cells[MAP_W * MAP_H];
+    unsigned char map_lvl[MAP_W * MAP_H];
+    memset(map_cells, ' ', sizeof map_cells);
+    memset(map_lvl, 0, sizeof map_lvl);
+    double map_cx = 0.0, map_cz = 0.0, map_half = 10.0;
+    if (mesh.count > 0) {
+        double mnx = 1e30, mxx = -1e30, mny = 1e30, mxy = -1e30, mnz = 1e30, mxz = -1e30;
+        size_t step_m = mesh.count > 40000 ? mesh.count / 40000 : 1;
+        for (size_t i = 0; i < mesh.count; i += step_m) {
+            TtyVertex v = mesh.vertices[mesh.triangles[i].a];
+            if (v.x < mnx) mnx = v.x;
+            if (v.x > mxx) mxx = v.x;
+            if (v.y < mny) mny = v.y;
+            if (v.y > mxy) mxy = v.y;
+            if (v.z < mnz) mnz = v.z;
+            if (v.z > mxz) mxz = v.z;
+        }
+        double span = (mxx - mnx) > (mxz - mnz) ? (mxx - mnx) : (mxz - mnz);
+        if (span < 1.0) span = 1.0;
+        map_cx = 0.5 * (mnx + mxx);
+        map_cz = 0.5 * (mnz + mxz);
+        map_half = span * 0.54;
+        double inv_y = 1.0 / ((mxy - mny) > 1.0 ? (mxy - mny) : 1.0);
+        for (size_t i = 0; i < mesh.count; i += step_m) {
+            TtyVertex v = mesh.vertices[mesh.triangles[i].a];
+            int mx = (int)(((v.x - (map_cx - map_half)) / (2.0 * map_half)) * (double)MAP_W);
+            int mz = MAP_H - 1 - (int)(((v.z - (map_cz - map_half)) / (2.0 * map_half)) * (double)MAP_H);
+            if (mx < 0 || mx >= MAP_W || mz < 0 || mz >= MAP_H) continue;
+            double h = (v.y - mny) * inv_y;
+            unsigned char lv = h > 0.28 ? 3 : (h > 0.04 ? 2 : 1);
+            size_t mi = (size_t)mz * MAP_W + (size_t)mx;
+            if (lv > map_lvl[mi]) {
+                map_lvl[mi] = lv;
+                map_cells[mi] = lv == 3 ? '#' : (lv == 2 ? '+' : '.');
+            }
+        }
+    }
+    int map_open = 0;
     int preset = 0;
     int style_mode = 0;
     int palette = 0;
@@ -295,7 +341,8 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
                                 else if (ch == 'x') style_mode = (style_mode + 1) % 5;
                                 else if (ch == 'n') use_neural = !use_neural;
                                 else if (ch == 't') { taa_on = !taa_on; hist.prev_width = 0; }
-                                else if (ch == 'm') {
+                                else if (ch == 'm') { map_open = !map_open; sent_w = 0; }
+                                else if (ch == 'v') {
                                     present_mode = present_mode == TTY_PRESENT_HYBRID_2X ? TTY_PRESENT_PURE_ASCII
                                                  : present_mode == TTY_PRESENT_PURE_ASCII ? TTY_PRESENT_PIXELS_2X
                                                  : TTY_PRESENT_HYBRID_2X;
@@ -329,7 +376,8 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
                 else if (c == 'x' || c == 'X') style_mode = (style_mode + 1) % 5;
                 else if (c == 'n' || c == 'N') use_neural = !use_neural;
                 else if (c == 't' || c == 'T') { taa_on = !taa_on; hist.prev_width = 0; }
-                else if (c == 'm' || c == 'M') {
+                else if (c == 'm' || c == 'M') { map_open = !map_open; sent_w = 0; }
+                else if (c == 'v' || c == 'V') {
                     present_mode = present_mode == TTY_PRESENT_HYBRID_2X ? TTY_PRESENT_PURE_ASCII
                                  : present_mode == TTY_PRESENT_PURE_ASCII ? TTY_PRESENT_PIXELS_2X
                                  : TTY_PRESENT_HYBRID_2X;
@@ -355,14 +403,22 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
         int is_pu = kitty_kbd ? k_pu : (now - t_pu < hold);
         int is_pd = kitty_kbd ? k_pd : (now - t_pd < hold);
 
+        /* Double-tap W to sprint (identical to browser & Minecraft). */
+        if (is_w && !prev_w) {
+            if (now - last_w_tap < 0.28) sprinting = 1;
+            last_w_tap = now;
+        }
+        if (!is_w) sprinting = 0;
+        prev_w = is_w;
+
         /* Jump -> Double Jump -> Triple Jump = Flight (identical to browser). */
         if (is_up && !prev_space && !flying) {
             if (on_ground) {
-                vel_y = 6.0;
+                vel_y = 6.4;
                 on_ground = 0;
                 jumps_used = 1;
             } else if (jumps_used == 1) {
-                vel_y = 5.6;
+                vel_y = 6.0;
                 jumps_used = 2;
             } else {
                 flying = 1;
@@ -387,7 +443,8 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
         double strafe = (double)is_d - (double)is_a;
         double fly_vert = flying ? ((double)is_up - (double)is_dn) : 0.0;
         double mag = sqrt(fwd * fwd + strafe * strafe);
-        double max_spd = flying ? (walk_speed * 1.45) : walk_speed;
+        double max_spd = flying ? (sprinting ? fly_sprint_speed : fly_speed)
+                                : (sprinting ? sprint_speed : walk_speed);
         double sy = sin(view.yaw), cy = cos(view.yaw);
         double wish_x = mag > 0.0 ? ((-sy * fwd + cy * strafe) / mag) * max_spd : 0.0;
         double wish_z = mag > 0.0 ? ((cy * fwd + sy * strafe) / mag) * max_spd : 0.0;
@@ -540,6 +597,42 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
             tty_temporal(frame, view, fg, taa_bg, &hist, &topts);
         }
 
+        /* Overlay live ASCII minimap in top-right corner when M is toggled on. */
+        if (map_open && cols > MAP_W + 4 && rows > MAP_H + 3) {
+            int ox = cols - MAP_W - 2;
+            int oy = 1;
+            int pmx = (int)(((view.target.x - (map_cx - map_half)) / (2.0 * map_half)) * (double)MAP_W);
+            int pmz = MAP_H - 1 - (int)(((view.target.z - (map_cz - map_half)) / (2.0 * map_half)) * (double)MAP_H);
+            if (pmx < 0) pmx = 0;
+            if (pmx >= MAP_W) pmx = MAP_W - 1;
+            if (pmz < 0) pmz = 0;
+            if (pmz >= MAP_H) pmz = MAP_H - 1;
+            for (int my = -1; my <= MAP_H; ++my) {
+                for (int mx = -1; mx <= MAP_W; ++mx) {
+                    int gx = ox + mx, gy = oy + my;
+                    size_t idx = (size_t)gy * (size_t)cols + (size_t)gx;
+                    if (my == -1 || my == MAP_H || mx == -1 || mx == MAP_W) {
+                        glyphs[idx] = (my == -1 && mx == MAP_W / 2) ? 'N'
+                                    : ((my == -1 || my == MAP_H) ? '-' : '|');
+                        fg[idx] = (my == -1 && mx == MAP_W / 2) ? (TtyRGB){255, 212, 120} : (TtyRGB){120, 150, 195};
+                        bg[idx] = (TtyRGB){12, 16, 26};
+                    } else if (mx == pmx && my == pmz) {
+                        glyphs[idx] = '@';
+                        fg[idx] = (TtyRGB){255, 80, 96};
+                        bg[idx] = (TtyRGB){16, 22, 34};
+                    } else {
+                        size_t mi = (size_t)my * MAP_W + (size_t)mx;
+                        unsigned char lv = map_lvl[mi];
+                        glyphs[idx] = map_cells[mi];
+                        fg[idx] = lv == 3 ? (TtyRGB){244, 198, 120}
+                                : lv == 2 ? (TtyRGB){178, 134, 98}
+                                          : (TtyRGB){72, 118, 82};
+                        bg[idx] = (TtyRGB){12, 16, 26};
+                    }
+                }
+            }
+        }
+
         /* Dirty-cell diffing + RGB step-8 quantization + Synchronized Output (?2026h).
            Cuts PTY traffic by 80-95% so modern terminals hit smooth 60 FPS! */
         int full_redraw = (cols != sent_w || rows != sent_h);
@@ -599,10 +692,10 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
             }
         }
         size_t pos = (size_t)(p - out_buf);
-        const char *move_tag = flying ? "FLY" : (on_ground ? "WALK" : (jumps_used >= 2 ? "JUMP2" : "JUMP1"));
+        const char *move_tag = flying ? (sprinting ? "FLY+" : "FLY") : (sprinting ? "SPRINT" : (on_ground ? "WALK" : (jumps_used >= 2 ? "JUMP2" : "JUMP1")));
         pos += (size_t)snprintf(
             out_buf + pos, out_cap - pos,
-            "\033[%d;1H\033[0m\033[K\033[7m ttyworld \033[0m %s | %s | %s | %.0ffps | %s | %s | WASD Space(1/2/3=fly) F:drop M:mode P:pal 1-3:time Q:quit\033[?2026l",
+            "\033[%d;1H\033[0m\033[K\033[7m ttyworld \033[0m %s | %s | %s | %.0ffps | %s | %s | WASD 2xW:sprint Space(1/2/3=fly) F:drop M:map V:mode P:pal 1-3:time Q:quit\033[?2026l",
             rows + 1, label, move_tag, mode_names[present_mode], fps,
             preset_names[preset], pal_names[palette]);
 

@@ -7,6 +7,9 @@ const ctx = canvas.getContext('2d', {alpha: false});
 const bgCanvas = document.createElement('canvas');
 const bgCtx = bgCanvas.getContext('2d');
 let bgImg = null, bgU32 = null, bgW = 0, bgH = 0;
+const mapCanvas = document.createElement('canvas');
+const mapCtx = mapCanvas.getContext('2d');
+let mapOpen = false, mapBounds = null;
 const hud = document.querySelector('.hud');
 const measure = document.createElement('canvas').getContext('2d');
 const scene = document.querySelector('#scene');
@@ -57,7 +60,7 @@ syncSurface();
 
 async function openRenderer() {
   const start = probe && now();
-  const response = await fetch(new URL('ttyworld.wasm?v=12', import.meta.url));
+  const response = await fetch(new URL('ttyworld.wasm?v=13', import.meta.url));
   if (!response.ok) throw new Error(`Renderer HTTP ${response.status}`);
   const bytes = await response.arrayBuffer();
   const fetched = probe && now();
@@ -79,8 +82,97 @@ let wasm, selected = 'taj_mahal_hd', request = 0, pending = 0;
 let camera, currentTime, pointer;
 let metricScene, ground;
 let floorY = 0, velX = 0, velY = 0, velZ = 0, onGround = true, jumpsUsed = 0, flying = false;
-const WALK_SPEED = 2.6, GRAVITY = 22.0, JUMP_VEL_1 = 6.0, JUMP_VEL_2 = 5.6;
+let sprinting = false, lastWTap = 0;
+const WALK_SPEED = 4.8, SPRINT_SPEED = 9.2, FLY_SPEED = 14.0, FLY_SPRINT_SPEED = 26.0;
+const GRAVITY = 22.0, JUMP_VEL_1 = 6.4, JUMP_VEL_2 = 6.0;
 const keys = new Set(), commands = new Set(['w','a','s','d',' ','Shift','ArrowLeft','ArrowRight','ArrowUp','ArrowDown']);
+
+function bakeMinimap() {
+  if (!wasm) return;
+  const n = wasm.vertex_count();
+  if (!n) { mapBounds = null; return; }
+  const verts = new Float64Array(wasm.memory.buffer, wasm.vertices_ptr(), n * 3);
+  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity, minY = Infinity, maxY = -Infinity;
+  const stride = n > 60000 ? Math.floor(n / 60000) : 1;
+  for (let i = 0; i < n; i += stride) {
+    const vx = verts[i * 3], vy = verts[i * 3 + 1], vz = verts[i * 3 + 2];
+    if (vx < minX) minX = vx; if (vx > maxX) maxX = vx;
+    if (vy < minY) minY = vy; if (vy > maxY) maxY = vy;
+    if (vz < minZ) minZ = vz; if (vz > maxZ) maxZ = vz;
+  }
+  const span = Math.max(maxX - minX, maxZ - minZ, 1);
+  const cx = (minX + maxX) * 0.5, cz = (minZ + maxZ) * 0.5;
+  const half = span * 0.54;
+  mapBounds = { cx, cz, half };
+  const S = 220;
+  mapCanvas.width = S;
+  mapCanvas.height = S;
+  mapCtx.fillStyle = 'rgba(10, 14, 22, 0.90)';
+  mapCtx.fillRect(0, 0, S, S);
+  const invY = 1 / Math.max(1, maxY - minY);
+  const step = n > 140000 ? 2 : 1;
+  for (let i = 0; i < n; i += step) {
+    const vx = verts[i * 3], vy = verts[i * 3 + 1], vz = verts[i * 3 + 2];
+    const h = (vy - minY) * invY;
+    const px = ((vx - (cx - half)) / (2 * half)) * S;
+    const py = S - ((vz - (cz - half)) / (2 * half)) * S;
+    if (px < 0 || px >= S || py < 0 || py >= S) continue;
+    if (h < 0.015) {
+      mapCtx.fillStyle = 'rgba(56, 92, 64, 0.35)';
+    } else if (h < 0.25) {
+      mapCtx.fillStyle = 'rgba(178, 134, 98, 0.72)';
+    } else {
+      mapCtx.fillStyle = 'rgba(244, 198, 120, 0.92)';
+    }
+    mapCtx.fillRect(px, py, h > 0.25 ? 2 : 1.5, h > 0.25 ? 2 : 1.5);
+  }
+}
+
+function drawMinimap(width) {
+  if (!mapOpen || !mapBounds || !camera) return;
+  const S = mapCanvas.width;
+  const pad = 16;
+  const x0 = width - S - pad, y0 = pad;
+  ctx.save();
+  ctx.drawImage(mapCanvas, x0, y0);
+  ctx.strokeStyle = 'rgba(180, 210, 255, 0.55)';
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(x0, y0, S, S);
+
+  /* Compass N */
+  ctx.fillStyle = '#ffd479';
+  ctx.font = '700 11px monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'top';
+  ctx.fillText('N', x0 + S * 0.5, y0 + 4);
+
+  /* Player dot + live heading cone */
+  const { cx, cz, half } = mapBounds;
+  const px = x0 + Math.max(4, Math.min(S - 4, ((camera.x - (cx - half)) / (2 * half)) * S));
+  const py = y0 + Math.max(4, Math.min(S - 4, S - ((camera.z - (cz - half)) / (2 * half)) * S));
+  const fx = -Math.sin(camera.yaw), fz = Math.cos(camera.yaw);
+  ctx.strokeStyle = '#5cf2ff';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(px, py);
+  ctx.lineTo(px + fx * 14, py - fz * 14);
+  ctx.stroke();
+  ctx.fillStyle = '#ff4f5e';
+  ctx.beginPath();
+  ctx.arc(px, py, 3.8, 0, Math.PI * 2);
+  ctx.fill();
+
+  /* Footer telemetry */
+  const tag = flying ? (sprinting ? 'FLY BOOST' : 'FLY') : (sprinting ? 'SPRINT' : 'WALK');
+  ctx.fillStyle = 'rgba(10, 14, 22, 0.85)';
+  ctx.fillRect(x0, y0 + S - 18, S, 18);
+  ctx.fillStyle = '#d8e8ff';
+  ctx.font = '600 10px monospace';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(`${tag}  X:${camera.x.toFixed(0)} Z:${camera.z.toFixed(0)} Y:${camera.y.toFixed(0)}m`, x0 + 6, y0 + S - 9);
+  ctx.restore();
+}
 
 function resetView() {
   if (metricScene) {
@@ -105,7 +197,8 @@ function resetView() {
   onGround = true;
   jumpsUsed = 0;
   flying = false;
-  keysHelp.textContent = 'WASD: walk | Space: jump / 2x double-jump / 3x fly | Shift: descend | F: drop | Mouse/Arrows: look | H: HUD';
+  sprinting = false;
+  keysHelp.textContent = 'WASD: walk | 2xW: sprint | Space(1/2/3=fly) | Shift: descend | F: drop | M: map | H: HUD';
   redraw();
 }
 
@@ -123,7 +216,8 @@ function draw(time) {
     const fwd = active('w') - active('s');
     const side = active('d') - active('a');
     const flyVert = flying ? (active(' ') - active('Shift')) : 0;
-    const maxSpeed = flying ? WALK_SPEED * 1.45 : WALK_SPEED;
+    const maxSpeed = flying ? (sprinting ? FLY_SPRINT_SPEED : FLY_SPEED)
+                            : (sprinting ? SPRINT_SPEED : WALK_SPEED);
     if (metricScene) {
       move(camera, fwd, side, seconds, ground, flyVert);
       if (!flying) {
@@ -308,6 +402,7 @@ function draw(time) {
         }
       }
     }
+    drawMinimap(width);
     if (keys.size || !onGround || Math.hypot(velX, velZ) > 0.02) redraw();
     return;
   }
@@ -363,6 +458,7 @@ async function choose(name, localFile) {
     const fetched = probe && now();
     const worldCoordinates = !localFile && (nextMetricScene !== undefined || name === 'observatory' || name === 'observatory_hd' || name === 'taj_mahal' || name === 'taj_mahal_hd' || name === 'sponza' || name === 'purdue_hd');
     loadMesh(wasm, bytes, worldCoordinates);
+    bakeMinimap();
     const parsed = probe && now();
     floor = name === 'observatory' ? observatoryFloor(wasm) : null;
     selected = name;
@@ -471,6 +567,11 @@ try {
       hud.hidden = !hud.hidden;
       return;
     }
+    if (key === 'm' && !event.ctrlKey && !event.altKey && !event.metaKey) {
+      mapOpen = !mapOpen;
+      redraw();
+      return;
+    }
     if (key === 'f' && !event.ctrlKey && !event.altKey && !event.metaKey) {
       if (flying) {
         flying = false;
@@ -487,6 +588,11 @@ try {
       document.activeElement.blur();
     }
     event.preventDefault();
+    if (key === 'w' && !event.repeat) {
+      const tNow = performance.now();
+      if (tNow - lastWTap < 280) sprinting = true;
+      lastWTap = tNow;
+    }
     if (key === ' ' && !event.repeat && !flying) {
       if (onGround) {
         velY = JUMP_VEL_1;
@@ -508,9 +614,10 @@ try {
   });
   window.addEventListener('keyup', event => {
     const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+    if (key === 'w') sprinting = false;
     keys.delete(key);
   });
-  window.addEventListener('blur', () => keys.clear());
+  window.addEventListener('blur', () => { keys.clear(); sprinting = false; });
   for (const el of [view, canvas]) {
     el.addEventListener('pointerdown', event => {
       if (pointer || event.button !== 0) return;

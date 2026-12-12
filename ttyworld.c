@@ -1691,7 +1691,7 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
                 float bg_scale = 0.85f;
                 unsigned mat = (ft < mesh.count) ? mesh.triangles[ft].material : TTY_MAT_DEFAULT;
 
-                if (do_anchor && mat > TTY_MAT_STONE && mat <= TTY_MAT_ATMO) {
+                if (do_anchor && dist_c < 75.0 && mat > TTY_MAT_STONE && mat <= TTY_MAT_ATMO) {
                     const char *alpha = k_mat_alphabets[mat];
                     int len = k_mat_lengths[mat];
                     unsigned h = (unsigned)cx * 374761393u + (unsigned)cy * 668265263u;
@@ -1713,8 +1713,15 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
                     int ri = 1 + (int)(clamp01(ml) * (float)(sizeof(k_tonal_ramp) - 3) + 0.5f);
                     g_out = k_tonal_ramp[ri];
                 }
+                /* Calm far-distance interiors into clean low-res silhouettes (zero gibberish). */
+                float dist_calm = clamp01((float)((dist_c - 55.0) * 0.012));
+                if (dist_calm > 0.0f) {
+                    bg_scale = bg_scale + (0.96f - bg_scale) * dist_calm;
+                    if (dist_calm > 0.55f) g_out = '.';
+                }
+                float fg_scale = 1.07f - 0.06f * dist_calm;
                 if (frame.glyphs) frame.glyphs[idx] = g_out;
-                if (fg_rgb) fg_rgb[idx] = to_rgb(mr * 1.07f, mg * 1.07f, mb * 1.07f);
+                if (fg_rgb) fg_rgb[idx] = to_rgb(mr * fg_scale, mg * fg_scale, mb * fg_scale);
                 if (bg_rgb) bg_rgb[idx] = dual ? to_rgb(mr * bg_scale, mg * bg_scale, mb * bg_scale) : row_bg;
             }
         }
@@ -2132,13 +2139,22 @@ void tty_postprocess(TtyFrame frame, TtyRGB *fg_rgb, TtyRGB *bg_rgb,
                     const TtyRGB fog_col = lerp_rgb(sky, opts->sky_horizon, 0.5f);
                     if (fg_rgb) fg_rgb[i] = lerp_rgb(fg_rgb[i], fog_col, f);
                     if (bg_rgb) bg_rgb[i] = lerp_rgb(bg_rgb[i], fog_col, f);
-                    if (frame.glyphs && f > 0.65f && frame.glyphs[i] != ' ' &&
+                    if (frame.glyphs && f > 0.32f && frame.glyphs[i] != ' ' &&
                         frame.glyphs[i] != TTY_GLYPH_HALF_TOP &&
                         frame.glyphs[i] != TTY_GLYPH_HALF_BOT) {
-                        int ai = (int)((1.0f - (f - 0.65f) * (1.0f / 0.35f)) * 3.0f + 0.5f);
+                        int ai = (int)((1.0f - (f - 0.32f) * (1.0f / 0.68f)) * 3.0f + 0.5f);
                         if (ai < 0) ai = 0;
                         if (ai > 3) ai = 3;
                         frame.glyphs[i] = atmo_glyphs[ai];
+                    }
+                    /* Gentle horizontal de-speckle on far skyline cells (keeps foreground razor-sharp). */
+                    if (f > 0.35f && x > 0 && frame.depth[i - 1] > 0.0) {
+                        float dprev = (float)(1.0 / frame.depth[i - 1]);
+                        if (dprev > fstart + (fend - fstart) * 0.25f) {
+                            float sm = (f - 0.35f) * 0.55f;
+                            if (fg_rgb) fg_rgb[i] = lerp_rgb(fg_rgb[i], fg_rgb[i - 1], sm);
+                            if (bg_rgb) bg_rgb[i] = lerp_rgb(bg_rgb[i], bg_rgb[i - 1], sm);
+                        }
                     }
                 }
             }

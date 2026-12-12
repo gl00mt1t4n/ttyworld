@@ -65,6 +65,8 @@ EXPORT(face_ptr) unsigned *face_ptr(void) { return faces; }
 EXPORT(glyphs_ptr) char *glyphs_ptr(void) { return out_glyphs; }
 EXPORT(fg_ptr) TtyRGB *fg_ptr(void) { return out_fg; }
 EXPORT(bg_ptr) TtyRGB *bg_ptr(void) { return out_bg; }
+EXPORT(vertices_ptr) const TtyVertex *vertices_ptr(void) { return models[active].vertices; }
+EXPORT(vertex_count) size_t vertex_count(void) { return models[active].vertices_used; }
 EXPORT(triangles_ptr) const TtyTriangle *triangles_ptr(void) { return models[active].triangles; }
 EXPORT(triangle_count) size_t triangle_count(void) { return models[active].triangles_used; }
 EXPORT(live_bytes) size_t live_bytes(void) {
