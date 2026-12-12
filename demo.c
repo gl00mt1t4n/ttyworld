@@ -42,7 +42,7 @@ static ObjMesh *load_obj(const char *path, int center) {
     size_t size = fread(text, 1, OBJ_BYTES + 1, file);
     size_t line = 0;
     if (ferror(file)) fprintf(stderr, "%s: read failed\n", path);
-    else if (size > OBJ_BYTES) fprintf(stderr, "%s: exceeds 1 MiB OBJ limit\n", path);
+    else if (size > OBJ_BYTES) fprintf(stderr, "%s: exceeds 12 MiB OBJ limit\n", path);
     else if ((line = obj_parse(mesh, text, size)) != 0)
         fprintf(stderr, "%s:%zu: invalid or unsupported OBJ\n", path, line);
     else {

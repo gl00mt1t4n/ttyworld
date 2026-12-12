@@ -69,7 +69,7 @@ async function openRenderer() {
 }
 
 function loadMesh(wasm, bytes, builtIn) {
-  if (bytes.length > wasm.input_limit()) throw new Error('OBJ exceeds 1 MiB');
+  if (bytes.length > wasm.input_limit()) throw new Error('OBJ exceeds 12 MiB');
   new Uint8Array(wasm.memory.buffer, wasm.input_ptr(), bytes.length).set(bytes);
   const line = wasm.load(bytes.length, Number(builtIn));
   if (line) throw new Error(`Invalid or unsupported OBJ at line ${line}`);
@@ -283,7 +283,7 @@ async function choose(name, localFile) {
     if (!source) {
       source = await fetch(meshPath);
       if (!source.ok) throw new Error(`Scene HTTP ${source.status}`);
-    } else if (source.size > wasm.input_limit()) throw new Error('OBJ exceeds 1 MiB');
+    } else if (source.size > wasm.input_limit()) throw new Error('OBJ exceeds 12 MiB');
     const bytes = new Uint8Array(await source.arrayBuffer());
     if (id !== request) return;
     const fetched = probe && now();
