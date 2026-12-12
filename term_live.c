@@ -155,7 +155,9 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
     /* Universal natural human walking speed (2.6 m/s) across all scenes. */
     const double walk_speed = 2.6;
     TtyView view;
-    if (is_hd_obs == 2) {
+    if (is_hd_obs == 3) {
+        view = (TtyView){.yaw = 0.0, .pitch = 0.16, .distance = 0.0, .target = {0.0, 1.75, -42.0}};
+    } else if (is_hd_obs == 2) {
         view = (TtyView){.yaw = -1.57, .pitch = 0.06, .distance = 0.0, .target = {-8.5, 2.95, 0.0}};
     } else if (is_hd_obs) {
         view = (TtyView){.yaw = 0.0, .pitch = 0.04, .distance = 0.0, .target = {0.0, 1.65, -8.0}};
@@ -498,6 +500,7 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
             .sky_gradient = atmo_on, .sky_top = sky_top, .sky_horizon = sky_hor,
             .present_mode = present_mode,
             .chunks = &chunk_grid,
+            .render_dist = model_extent > 80.0 ? 360.0f : 0.0f,
         };
         if (style_mode > 0) tty_style_weights_from_slider((float)(style_mode - 1), sopts.style_weights);
 
@@ -506,11 +509,14 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
 
         if (atmo_on) {
             float ext = (float)model_extent;
+            float s_rad_ao = ext * 0.08f > 0.25f ? (ext * 0.08f < 3.0f ? ext * 0.08f : 3.0f) : 0.25f;
+            float fg_s = ext > 80.0f ? 90.0f : ext * 0.65f;
+            float fg_e = ext > 80.0f ? 350.0f : ext * 4.5f;
             TtyPostBuffer pbuf = {br, bgc, bb};
             TtyPostOptions popts = {
                 .enable_ssao = 1, .enable_fog = 1, .enable_bloom = 1,
-                .ssao_strength = 0.52f, .ssao_radius = ext * 0.08f > 0.25f ? ext * 0.08f : 0.25f,
-                .fog_start = ext * 0.65f, .fog_end = ext * 4.5f,
+                .ssao_strength = 0.52f, .ssao_radius = s_rad_ao,
+                .fog_start = fg_s, .fog_end = fg_e,
                 .sky_top = sky_top, .sky_horizon = sky_hor,
                 .sky_stars = (preset == 2),
                 .bloom_threshold = preset == 2 ? 0.48f : 0.68f,

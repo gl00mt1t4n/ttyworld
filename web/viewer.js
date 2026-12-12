@@ -57,7 +57,7 @@ syncSurface();
 
 async function openRenderer() {
   const start = probe && now();
-  const response = await fetch(new URL('ttyworld.wasm?v=11', import.meta.url));
+  const response = await fetch(new URL('ttyworld.wasm?v=12', import.meta.url));
   if (!response.ok) throw new Error(`Renderer HTTP ${response.status}`);
   const bytes = await response.arrayBuffer();
   const fetched = probe && now();
@@ -69,7 +69,7 @@ async function openRenderer() {
 }
 
 function loadMesh(wasm, bytes, builtIn) {
-  if (bytes.length > wasm.input_limit()) throw new Error('OBJ exceeds 12 MiB');
+  if (bytes.length > wasm.input_limit()) throw new Error('OBJ exceeds 24 MiB');
   new Uint8Array(wasm.memory.buffer, wasm.input_ptr(), bytes.length).set(bytes);
   const line = wasm.load(bytes.length, Number(builtIn));
   if (line) throw new Error(`Invalid or unsupported OBJ at line ${line}`);
@@ -87,6 +87,8 @@ function resetView() {
     camera = {...metricScene.spawn};
   } else if (selected === 'observatory' || selected === 'observatory_hd') {
     camera = {yaw: 0, pitch: .04, distance: 0, x: 0, y: 1.65, z: -8};
+  } else if (selected === 'purdue_hd') {
+    camera = {yaw: 0, pitch: .16, distance: 0, x: 0, y: 1.75, z: -42.0};
   } else if (selected === 'sponza') {
     camera = {yaw: -1.57, pitch: .06, distance: 0, x: -8.5, y: 2.95, z: 0};
   } else if (selected === 'taj_mahal_hd') {
@@ -355,11 +357,11 @@ async function choose(name, localFile) {
     if (!source) {
       source = await fetch(meshPath);
       if (!source.ok) throw new Error(`Scene HTTP ${source.status}`);
-    } else if (source.size > wasm.input_limit()) throw new Error('OBJ exceeds 12 MiB');
+    } else if (source.size > wasm.input_limit()) throw new Error('OBJ exceeds 24 MiB');
     const bytes = new Uint8Array(await source.arrayBuffer());
     if (id !== request) return;
     const fetched = probe && now();
-    const worldCoordinates = !localFile && (nextMetricScene !== undefined || name === 'observatory' || name === 'observatory_hd' || name === 'taj_mahal' || name === 'taj_mahal_hd' || name === 'sponza');
+    const worldCoordinates = !localFile && (nextMetricScene !== undefined || name === 'observatory' || name === 'observatory_hd' || name === 'taj_mahal' || name === 'taj_mahal_hd' || name === 'sponza' || name === 'purdue_hd');
     loadMesh(wasm, bytes, worldCoordinates);
     const parsed = probe && now();
     floor = name === 'observatory' ? observatoryFloor(wasm) : null;

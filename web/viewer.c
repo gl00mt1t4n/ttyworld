@@ -231,6 +231,7 @@ EXPORT(render_shaped) void render_shaped(int cols, int rows, double aspect,
         .half_block = half_block,
         .present_mode = present_mode,
         .chunks = &chunk_grids[active],
+        .render_dist = model_extent[active] > 80.0 ? 360.0f : 0.0f,
     };
     if (has_preset && style_strength <= 0.0) {
         for (int k = 0; k < 4; ++k) opts.style_weights[k] = active_preset.style_weights[k];
@@ -243,11 +244,13 @@ EXPORT(render_shaped) void render_shaped(int cols, int rows, double aspect,
 
     if (atmo) {
         float ext = (float)model_extent[active];
+        float fog_s = ext > 80.0f ? 90.0f : ext * 0.65f;
+        float fog_e = ext > 80.0f ? 350.0f : ext * 4.5f;
         TtyPostBuffer pbuf = {bloom_r, bloom_g, bloom_b};
         TtyPostOptions popts;
         if (has_preset) {
             popts = active_preset.post;
-            popts.ssao_radius = ext * 0.08f > 0.25f ? ext * 0.08f : 0.25f;
+            popts.ssao_radius = ext * 0.08f > 0.25f ? (ext * 0.08f < 3.0f ? ext * 0.08f : 3.0f) : 0.25f;
             popts.dither = dither;
             popts.palette = palette;
         } else {
@@ -256,9 +259,9 @@ EXPORT(render_shaped) void render_shaped(int cols, int rows, double aspect,
                 .enable_fog = 1,
                 .enable_bloom = 1,
                 .ssao_strength = 0.52f,
-                .ssao_radius = ext * 0.08f > 0.25f ? ext * 0.08f : 0.25f,
-                .fog_start = ext * 0.65f,
-                .fog_end = ext * 4.5f,
+                .ssao_radius = ext * 0.08f > 0.25f ? (ext * 0.08f < 3.0f ? ext * 0.08f : 3.0f) : 0.25f,
+                .fog_start = fog_s,
+                .fog_end = fog_e,
                 .sky_top = preset == 2 ? (TtyRGB){4, 8, 22}
                          : preset == 1 ? (TtyRGB){34, 22, 48}
                                        : (TtyRGB){12, 26, 52},

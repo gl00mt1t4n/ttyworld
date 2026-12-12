@@ -506,7 +506,7 @@ void tty_threads_shutdown(void) {}
 #endif
 
 static void draw_chunks(TtyFrame frame, TtyMesh mesh, TtyChunkGrid *grid,
-                        Camera camera, Shading *shading) {
+                        Camera camera, Shading *shading, float render_dist) {
     if (!grid || grid->chunk_count == 0 || !grid->chunks || !grid->tri_indices) {
         draw(frame, mesh, camera, shading);
         return;
@@ -581,6 +581,7 @@ static void draw_chunks(TtyFrame frame, TtyMesh mesh, TtyChunkGrid *grid,
             }
         }
         if (out_near || out_l || out_r || out_b || out_t) continue;
+        if (render_dist > 0.0f && min_cz > (double)render_dist) continue;
         vis_id[n_vis] = ci;
         vis_z[n_vis] = (float)(sum_cz * 0.125);
         vis_min_z[n_vis] = (float)min_cz;
@@ -1540,7 +1541,7 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
             .faces = sbuf.faces,
         };
         Camera cam = camera_for(view);
-        draw_chunks(sub_frame, mesh, opts ? opts->chunks : NULL, cam, NULL);
+        draw_chunks(sub_frame, mesh, opts ? opts->chunks : NULL, cam, NULL, opts ? opts->render_dist : 0.0f);
         lights.sun = shadow ? shadow->sun : unit(lights.sun);
         Shading s = {.camera = cam, .lights = lights, .shadow = shadow, .rgb = sbuf.rgb};
         TtyVertex t0 = cam.target;
@@ -1736,7 +1737,7 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
         /* Deferred shading: rasterize depth + face IDs first (no overdraw shading),
            then shade only visible sub-samples with cached face normals. */
         Camera cam = camera_for(view);
-        draw_chunks(sub_frame, mesh, opts ? opts->chunks : NULL, cam, NULL);
+        draw_chunks(sub_frame, mesh, opts ? opts->chunks : NULL, cam, NULL, opts ? opts->render_dist : 0.0f);
         lights.sun = shadow ? shadow->sun : unit(lights.sun);
         Shading s = {.camera = cam, .lights = lights, .shadow = shadow, .rgb = sbuf.rgb};
         TtyVertex t0 = cam.target;

@@ -42,7 +42,7 @@ static ObjMesh *load_obj(const char *path, int center) {
     size_t size = fread(text, 1, OBJ_BYTES + 1, file);
     size_t line = 0;
     if (ferror(file)) fprintf(stderr, "%s: read failed\n", path);
-    else if (size > OBJ_BYTES) fprintf(stderr, "%s: exceeds 12 MiB OBJ limit\n", path);
+    else if (size > OBJ_BYTES) fprintf(stderr, "%s: exceeds 24 MiB OBJ limit\n", path);
     else if ((line = obj_parse(mesh, text, size)) != 0)
         fprintf(stderr, "%s:%zu: invalid or unsupported OBJ\n", path, line);
     else {
@@ -116,7 +116,8 @@ int main(int argc, char **argv) {
     int is_hd_taj = path && strstr(path, "taj_mahal_hd") != NULL;
     int is_hd_obs = path && strstr(path, "observatory_hd") != NULL;
     int is_sponza = path && strstr(path, "sponza") != NULL;
-    int keep_world = (live || dump) && (is_hd_taj || is_hd_obs || is_sponza || (path && strstr(path, "observatory") != NULL));
+    int is_purdue = path && strstr(path, "purdue_hd") != NULL;
+    int keep_world = (live || dump) && (is_hd_taj || is_hd_obs || is_sponza || is_purdue || (path && strstr(path, "observatory") != NULL));
     ObjMesh *loaded = path ? load_obj(path, !keep_world) : NULL;
     if (path && !loaded) return 1;
     if (loaded) mesh = (TtyMesh){loaded->vertices, loaded->triangles, loaded->triangles_used};
@@ -226,13 +227,17 @@ int main(int argc, char **argv) {
                 .sky_gradient = 1, .sky_top = sky_t, .sky_horizon = sky_h,
                 .present_mode = present_mode,
                 .chunks = &dgrid,
+                .render_dist = shadow_ext > 80.0 ? 360.0f : 0.0f,
             };
             tty_render_shaped(df, mesh, dv, dl, dl.direct > 0.0 ? &dsun : NULL,
                               (TtySubBuffer){sd, sf, sc}, dfg, dbg, &dopts);
+            float f_ssao = fext * 0.08f > 0.25f ? (fext * 0.08f < 3.0f ? fext * 0.08f : 3.0f) : 0.25f;
+            float f_fs = fext > 80.0f ? 90.0f : fext * 0.65f;
+            float f_fe = fext > 80.0f ? 350.0f : fext * 4.5f;
             TtyPostOptions dpopts = {
                 .enable_ssao = 1, .enable_fog = 1, .enable_bloom = 1,
-                .ssao_strength = 0.52f, .ssao_radius = fext * 0.08f > 0.25f ? fext * 0.08f : 0.25f,
-                .fog_start = fext * 0.65f, .fog_end = fext * 4.5f,
+                .ssao_strength = 0.52f, .ssao_radius = f_ssao,
+                .fog_start = f_fs, .fog_end = f_fe,
                 .sky_top = sky_t, .sky_horizon = sky_h,
                 .sky_stars = (sun_preset == 2),
                 .bloom_threshold = sun_preset == 2 ? 0.48f : 0.68f,
@@ -263,7 +268,7 @@ int main(int argc, char **argv) {
                 if (r > ext) ext = r;
             }
         }
-        int rc = run_terminal_live(mesh, path ? path : "scene", ext, is_hd_taj, is_sponza ? 2 : is_hd_obs);
+        int rc = run_terminal_live(mesh, path ? path : "scene", ext, is_hd_taj, is_purdue ? 3 : (is_sponza ? 2 : is_hd_obs));
         free(loaded);
         return rc;
     }

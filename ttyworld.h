@@ -100,6 +100,7 @@ typedef struct {
     int half_block;   /* 1: emit TTY_GLYPH_HALF_TOP/BOT ('▀'/'▄') on horizontal edges. */
     int present_mode; /* TtyPresentMode (default 0 = TTY_PRESENT_SHAPED). */
     struct TtyChunkGrid *chunks; /* Optional prebuilt 3D spatial chunk grid (PR-13). */
+    float render_dist; /* Optional Minecraft-style chunk render distance in meters (0 = unlimited). */
 } TtyShapeOptions;
 
 /* Deterministic triplanar world-space hash with distance-based power-of-2 LOD. */
@@ -204,7 +205,7 @@ TtyVertex tty_collide_move(TtyMesh mesh, TtyVertex pos, TtyVertex delta,
                            double radius, double step_height);
 
 /* Minecraft-style 3D spatial chunk grid for frustum culling & O(1) collision (PR-13). */
-enum { TTY_MAX_CHUNKS = 512 };
+enum { TTY_MAX_CHUNKS = 2048 };
 
 typedef struct {
     float min_x, min_y, min_z;
