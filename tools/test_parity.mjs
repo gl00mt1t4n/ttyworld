@@ -54,7 +54,7 @@ for (const s of scenes) {
     wasm.render_shaped(
       W, H, 0.5,
       s.cam.yaw, s.cam.pitch, s.cam.distance, s.cam.x, s.cam.y, s.cam.z,
-      0, 1, 1, 1, 1, 0.0, 0, 0, 0.0, 0.0, 0, m.id, 0, 1, 0
+      0, 1, 1, 1, 1, 0.0, 0, 0, 0.0, 0.0, 0, m.id, 0, 1, 0, 1
     );
     const buf = wasm.memory.buffer;
     const wasmG = new Uint8Array(buf, wasm.glyphs_ptr(), N);

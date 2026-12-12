@@ -24,6 +24,7 @@ const vibeSelect = document.querySelector('#vibe');
 const styleSlider = document.querySelector('#style');
 const styleMixSlider = document.querySelector('#styleMix');
 const atmoCheck = document.querySelector('#atmo');
+const giCheck = document.querySelector('#neuralGi');
 const anchorCheck = document.querySelector('#anchor');
 const taaCheck = document.querySelector('#taa');
 const file = document.querySelector('#file');
@@ -36,6 +37,7 @@ let weatherMode = weatherSelect ? Number(weatherSelect.value) : -1;
 let paletteMode = Number(paletteSelect?.value) || 0;
 let ditherEnabled = ditherCheck ? ditherCheck.checked : true;
 let atmoEnabled = atmoCheck ? atmoCheck.checked : true;
+let giEnabled = giCheck ? giCheck.checked : true;
 let anchorEnabled = anchorCheck ? anchorCheck.checked : true;
 let taaEnabled = taaCheck ? taaCheck.checked : true;
 let useNeural = Number(codecSelect?.value) || 0;
@@ -45,7 +47,7 @@ let floor;
 
 const probe = globalThis.ttyworldProbe;
 const now = () => performance.now();
-let renderMode = probe ? 'contours' : (new URLSearchParams(location.search).get('mode') || 'hybrid2x');
+let renderMode = probe ? 'contours' : (new URLSearchParams(location.search).get('mode') || 'pixels2x');
 modeSelect.value = renderMode;
 function isCanvasMode(m) { return m !== 'contours'; }
 function presentCodeFor(m) {
@@ -62,7 +64,7 @@ syncSurface();
 
 async function openRenderer() {
   const start = probe && now();
-  const response = await fetch(new URL('ttyworld.wasm?v=15', import.meta.url));
+  const response = await fetch(new URL('ttyworld.wasm?v=16', import.meta.url));
   if (!response.ok) throw new Error(`Renderer HTTP ${response.status}`);
   const bytes = await response.arrayBuffer();
   const fetched = probe && now();
@@ -331,7 +333,7 @@ function draw(time) {
                        timePreset, Number(atmoEnabled), 1, 1,
                        Number(anchorEnabled), (time || performance.now()) * 0.001,
                        Number(taaEnabled), useNeural, stylePos, styleMix,
-                       0, presentCodeFor(renderMode), paletteMode, Number(ditherEnabled), weatherMode);
+                       0, presentCodeFor(renderMode), paletteMode, Number(ditherEnabled), weatherMode, Number(giEnabled));
     const buf = wasm.memory.buffer;
     const count = cols * rows;
     const glyphs = new Uint8Array(buf, wasm.glyphs_ptr(), count);
@@ -525,6 +527,10 @@ try {
   });
   atmoCheck?.addEventListener('change', () => {
     atmoEnabled = atmoCheck.checked;
+    redraw();
+  });
+  giCheck?.addEventListener('change', () => {
+    giEnabled = giCheck.checked;
     redraw();
   });
   anchorCheck?.addEventListener('change', () => {

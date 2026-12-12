@@ -12,6 +12,11 @@ typedef enum {
     TTY_MAT_ATMO    = 5,
 } TtyMaterial;
 
+enum {
+    TTY_MAT_MASK    = 0x7F, /* Lower 7 bits of TtyTriangle.material hold TtyMaterial. */
+    TTY_FLAG_DETAIL = 0x80, /* High bit: fine exterior detail culled beyond ~105m (LOD). */
+};
+
 typedef struct { double x, y, z; } TtyVertex;
 typedef struct { unsigned char r, g, b; } TtyRGB;
 typedef struct { unsigned a, b, c; char glyph; unsigned char material; unsigned short color565; } TtyTriangle;
@@ -101,6 +106,7 @@ typedef struct {
     int present_mode; /* TtyPresentMode (default 0 = TTY_PRESENT_SHAPED). */
     struct TtyChunkGrid *chunks; /* Optional prebuilt 3D spatial chunk grid (PR-13). */
     float render_dist; /* Optional Minecraft-style chunk render distance in meters (0 = unlimited). */
+    float lamp_glow;   /* [0, 1] dusk/night glow for parallax glass interiors. */
 } TtyShapeOptions;
 
 /* Deterministic triplanar world-space hash with distance-based power-of-2 LOD. */
@@ -188,6 +194,10 @@ typedef struct {
     float sky_clouds;      /* Cloud cover [0, 1]. */
     float fireflies;       /* Dusk/night fireflies [0, 1]. */
     float lightning;       /* Storm flash [0, 1]. */
+    float cam_yaw;         /* Camera yaw (rad) for true 3D sky dome & weather anchoring. */
+    float cam_pitch;       /* Camera pitch (rad) for true 3D sky dome & horizon. */
+    int use_3d_sky;        /* 1: project sky/clouds/moon/rain/snow in 3D world space. */
+    int enable_gi;         /* 1: real-time Neural Global Illumination bounce lighting (PR-15). */
 } TtyPostOptions;
 
 /* Pure screen-space SSAO, distance fog, sky gradient, and ASCII bloom.
@@ -253,6 +263,10 @@ typedef struct {
     float x, y, inv_z;
 } TtyProjVert;
 
+typedef struct {
+    float x, y, z;
+} TtyNormal;
+
 typedef struct TtyChunkGrid {
     TtyChunk *chunks;       /* Caller-owned array of chunk_cap entries. */
     unsigned chunk_cap;
@@ -261,6 +275,7 @@ typedef struct TtyChunkGrid {
     size_t tri_cap;
     TtyProjVert *vert_cache;/* Optional caller-owned per-vertex screen projection cache. */
     unsigned *vert_stamp;   /* Optional caller-owned per-vertex frame stamp (zero-init once). */
+    TtyNormal *vert_normals;/* Optional caller-owned smooth vertex normals (built in tty_build_chunks). */
     size_t vert_cap;
     unsigned frame_stamp;
 } TtyChunkGrid;

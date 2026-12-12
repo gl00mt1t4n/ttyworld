@@ -3,3 +3,4 @@
 /test_mesh
 /test_renderer
 /web/ttyworld.wasm
+.venv/

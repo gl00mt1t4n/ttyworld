@@ -364,7 +364,7 @@ def build_fountain(mb: MeshBuilder, cx: float, cz: float, major: bool = True) ->
                 v1 = mb.add_v(x0_j + nx, y0_j, z0_j + nz)
                 v2 = mb.add_v(x1_j + nx, y1_j, z1_j + nz)
                 v3 = mb.add_v(x1_j - nx, y1_j, z1_j - nz)
-                mb.add_quad(foam if s >= 2 else water_hi, v0, v1, v2, v3)
+                mb.add_quad((foam if s >= 2 else water_hi) + "_lod_", v0, v1, v2, v3)
         mb.add_cylinder(water_hi, cx, 7.6, cz, 0.65, 0.38, 10.6, segs=10)
         mb.add_cylinder(foam, cx, 10.2, cz, 0.85, 0.22, 12.6, segs=10)
     else:
@@ -394,7 +394,7 @@ def build_fountain(mb: MeshBuilder, cx: float, cz: float, major: bool = True) ->
                 v1 = mb.add_v(x0_j + nx, y0_j, z0_j + nz)
                 v2 = mb.add_v(x1_j + nx, y1_j, z1_j + nz)
                 v3 = mb.add_v(x1_j - nx, y1_j, z1_j - nz)
-                mb.add_quad(foam if s >= 2 else water_hi, v0, v1, v2, v3)
+                mb.add_quad((foam if s >= 2 else water_hi) + "_lod_", v0, v1, v2, v3)
 
 
 def build_mackey_arena(mb: MeshBuilder, cx: float, cz: float, radius: float) -> None:
@@ -468,7 +468,7 @@ def build_detailed_building(mb: MeshBuilder, ring: list[tuple[float, float]],
         c1 = mb.add_v(x1 + nx * off_c, cornice_y0, z1 + nz * off_c)
         c2 = mb.add_v(x1 + nx * off_c, h + 0.18, z1 + nz * off_c)
         c3 = mb.add_v(x0 + nx * off_c, h + 0.18, z0 + nz * off_c)
-        mb.add_quad(trim_mat, c0, c1, c2, c3)
+        mb.add_quad(trim_mat + "_lod_", c0, c1, c2, c3)
 
         # Chauncey storefront awning on ground floor
         if awning_mat and elen >= 4.5:
@@ -477,7 +477,7 @@ def build_detailed_building(mb: MeshBuilder, ring: list[tuple[float, float]],
             a1 = mb.add_v(x1 - ux * 0.4 + nx * 0.12, ay1, z1 - uz * 0.4 + nz * 0.12)
             a2 = mb.add_v(x1 - ux * 0.4 + nx * 1.15, ay0, z1 - uz * 0.4 + nz * 1.15)
             a3 = mb.add_v(x0 + ux * 0.4 + nx * 1.15, ay0, z0 + uz * 0.4 + nz * 1.15)
-            mb.add_quad(awning_mat, a0, a1, a2, a3)
+            mb.add_quad(awning_mat + "_lod_", a0, a1, a2, a3)
 
         # Horizontal limestone belt course on multi-story buildings
         if max_floors_win >= 2 and elen >= 6.0:
@@ -486,7 +486,7 @@ def build_detailed_building(mb: MeshBuilder, ring: list[tuple[float, float]],
             b1 = mb.add_v(x1 + nx * 0.14, by - 0.16, z1 + nz * 0.14)
             b2 = mb.add_v(x1 + nx * 0.14, by + 0.16, z1 + nz * 0.14)
             b3 = mb.add_v(x0 + nx * 0.14, by + 0.16, z0 + nz * 0.14)
-            mb.add_quad(trim_mat, b0, b1, b2, b3)
+            mb.add_quad(trim_mat + "_lod_", b0, b1, b2, b3)
 
         # Framed glass windows (continuous ribbon windows on modern glass buildings, punched bays on brick)
         if modern:
@@ -500,7 +500,7 @@ def build_detailed_building(mb: MeshBuilder, ring: list[tuple[float, float]],
                 w1 = mb.add_v(x1 - ux * 0.5 + nx * off_w, wy0, z1 - uz * 0.5 + nz * off_w)
                 w2 = mb.add_v(x1 - ux * 0.5 + nx * off_w, wy1, z1 - uz * 0.5 + nz * off_w)
                 w3 = mb.add_v(x0 + ux * 0.5 + nx * off_w, wy1, z0 + uz * 0.5 + nz * off_w)
-                mb.add_quad(glass_mat, w0, w1, w2, w3)
+                mb.add_quad(glass_mat + "_lod_", w0, w1, w2, w3)
         else:
             n_win = min(14, int((elen - 1.4) // win_spacing))
             if n_win >= 1:
@@ -517,10 +517,10 @@ def build_detailed_building(mb: MeshBuilder, ring: list[tuple[float, float]],
                         s0 = s_mid - win_w * 0.5
                         s1 = s_mid + win_w * 0.5
                         w0 = mb.add_v(x0 + ux * s0 + nx * off_w, wy0, z0 + uz * s0 + nz * off_w)
-                        w1 = mb.add_v(x0 + ux * s1 + nx * off_w, wy0, z0 + uz * s1 + nz * off_w)
+                        w1 = mb.add_v(x1 * 0.0 + x0 + ux * s1 + nx * off_w, wy0, z0 + uz * s1 + nz * off_w)
                         w2 = mb.add_v(x0 + ux * s1 + nx * off_w, wy1, z0 + uz * s1 + nz * off_w)
                         w3 = mb.add_v(x0 + ux * s0 + nx * off_w, wy1, z0 + uz * s0 + nz * off_w)
-                        mb.add_quad(glass_mat, w0, w1, w2, w3)
+                        mb.add_quad(glass_mat + "_lod_", w0, w1, w2, w3)
 
     # 3. Roof (pitched pyramid/hipped roof on classic buildings, or flat roof + rooftop penthouse)
     cx = sum(p[0] for p in ring) / n
@@ -539,7 +539,7 @@ def build_detailed_building(mb: MeshBuilder, ring: list[tuple[float, float]],
         area = abs(poly_signed_area(ring))
         if area > 450.0 and h >= 10.0:
             pr = min(5.5, math.sqrt(area) * 0.14)
-            mb.add_box(trim_mat, cx - pr, h, cz - pr * 0.7, cx + pr, h + 2.6, cz + pr * 0.7)
+            mb.add_box(trim_mat + "_lod_", cx - pr, h, cz - pr * 0.7, cx + pr, h + 2.6, cz + pr * 0.7)
 
 
 def add_ribbon(mb: MeshBuilder, pts: list[tuple[float, float]], half_w: float, y: float, mat: str) -> None:
@@ -561,7 +561,7 @@ def add_ribbon(mb: MeshBuilder, pts: list[tuple[float, float]], half_w: float, y
 
 
 def add_tree(mb: MeshBuilder, x: float, z: float, seed: int) -> None:
-    trunk_mat = "stone_rgb_6c4d36"
+    trunk_mat = "stone_rgb_6c4d36_lod_"
     foliage_palette = [
         "foliage_rgb_387a30",
         "foliage_rgb_488c3a",

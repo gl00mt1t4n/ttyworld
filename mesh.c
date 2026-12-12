@@ -151,6 +151,7 @@ size_t obj_parse(ObjMesh *mesh, const char *text, size_t size) {
         } else if (equals(kind, "usemtl")) {
             Span mname = word(&line);
             current_mat = material_from_name(mname);
+            if (contains_ci(mname, "_lod_")) current_mat |= TTY_FLAG_DETAIL;
             current_col = color565_from_name(mname);
         } else if (!equals(kind, "") && !equals(kind, "o") && !equals(kind, "g") &&
                    !equals(kind, "s") && !equals(kind, "mtllib") &&

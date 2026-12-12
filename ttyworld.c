@@ -7,6 +7,7 @@
 #include "ttyworld.h"
 #include "font_shapes.h"
 #include "ttyworld_codec.h"
+#include "ttyworld_gi.h"
 #include "ttyworld_styles.h"
 
 #include <math.h>
@@ -24,6 +25,11 @@ typedef struct {
     Camera camera;
     TtyVertex normal;
     TtyRGB albedo;
+    unsigned char material;
+    float lamp_glow;
+    int has_smooth;
+    TtyVertex va, vb, vc;
+    TtyVertex na, nb, nc;
 } Shading;
 
 static inline TtyRGB unpack565(unsigned short c) {
@@ -82,14 +88,41 @@ static char shade(TtyFrame f, const Shading *s, int x, int y, double depth, size
     double ry = c.cp*vy + c.sp*vz, rz = c.cp*vz - c.sp*vy;
     TtyVertex p = {c.cy*vx - c.sy*rz + c.target.x, ry + c.target.y,
                      c.sy*vx + c.cy*rz + c.target.z};
-    double cosine = dot(s->normal, s->lights.sun);
+    TtyVertex n_use = s->normal;
+    if (s->has_smooth) {
+        /* Barycentric smooth normal interpolation across curved faces (domes, columns, fountains). */
+        TtyVertex v0 = sub(s->vb, s->va), v1 = sub(s->vc, s->va), v2 = sub(p, s->va);
+        double d00 = dot(v0, v0), d01 = dot(v0, v1), d11 = dot(v1, v1);
+        double d20 = dot(v2, v0), d21 = dot(v2, v1);
+        double denom = d00 * d11 - d01 * d01;
+        if (fabs(denom) > 1e-10) {
+            double inv_d = 1.0 / denom;
+            double bv = (d11 * d20 - d01 * d21) * inv_d;
+            double bw = (d00 * d21 - d01 * d20) * inv_d;
+            double bu = 1.0 - bv - bw;
+            if (bu < 0.0) bu = 0.0;
+            if (bv < 0.0) bv = 0.0;
+            if (bw < 0.0) bw = 0.0;
+            TtyVertex sn = {
+                bu * s->na.x + bv * s->nb.x + bw * s->nc.x,
+                bu * s->na.y + bv * s->nb.y + bw * s->nc.y,
+                bu * s->na.z + bv * s->nb.z + bw * s->nc.z,
+            };
+            double len2 = dot(sn, sn);
+            if (len2 > 1e-8) {
+                double inv_l = 1.0 / sqrt(len2);
+                n_use = (TtyVertex){sn.x * inv_l, sn.y * inv_l, sn.z * inv_l};
+            }
+        }
+    }
+    double cosine = dot(n_use, s->lights.sun);
     double direct = fmax(0, cosine) * s->lights.direct;
-    if (direct > 0 && s->shadow && shadowed(s->shadow, p, s->normal, cosine)) direct = 0;
+    if (direct > 0 && s->shadow && shadowed(s->shadow, p, n_use, cosine)) direct = 0;
     double lamp = 0;
     if (s->lights.lamp_power > 0) {
         TtyVertex l = sub(s->lights.lamp, p);
         double d2 = dot(l,l);
-        if (d2 > 0) lamp = s->lights.lamp_power * fmax(0, dot(s->normal,l)) /
+        if (d2 > 0) lamp = s->lights.lamp_power * fmax(0, dot(n_use,l)) /
                           (sqrt(d2) * (1 + d2));
     }
     double base = s->lights.ambient + direct;
@@ -101,7 +134,7 @@ static char shade(TtyFrame f, const Shading *s, int x, int y, double depth, size
             TtyVertex l = sub(pl->pos, p);
             double d2 = dot(l, l);
             if (d2 > 0.0) {
-                double contrib = pl->power * fmax(0.0, dot(s->normal, l)) / (sqrt(d2) * (1.0 + d2));
+                double contrib = pl->power * fmax(0.0, dot(n_use, l)) / (sqrt(d2) * (1.0 + d2));
                 if (contrib > 0.0) {
                     er += contrib * (pl->color.r * (1.0 / 255.0));
                     eg += contrib * (pl->color.g * (1.0 / 255.0));
@@ -120,6 +153,47 @@ static char shade(TtyFrame f, const Shading *s, int x, int y, double depth, size
             double lr = ar * (sun_l + lamp) + er * ar;
             double lg = ag * (sun_l + 0.65 * lamp) + eg * ag;
             double lb = ab * (sun_l + 0.30 * lamp) + eb * ab;
+
+            /* Procedural Parallax Glass Interiors (semi-transparent windows with lit rooms & furniture). */
+            if (s->material == TTY_MAT_GLASS) {
+                TtyVertex eye_p = {
+                    c.target.x + c.sy * c.cp * c.distance,
+                    c.target.y - c.sp * c.distance,
+                    c.target.z - c.cy * c.cp * c.distance,
+                };
+                TtyVertex vd = unit(sub(p, eye_p));
+                /* Project ray 2.4m into virtual room behind the glass pane */
+                TtyVertex rp = {p.x + vd.x * 2.4, p.y + vd.y * 2.4, p.z + vd.z * 2.4};
+                int rx = (int)floor(rp.x * 0.28), ryi = (int)floor(rp.y * 0.30), rzi = (int)floor(rp.z * 0.28);
+                unsigned rh = (unsigned)rx * 374761393u + (unsigned)ryi * 668265263u + (unsigned)rzi * 2246822519u;
+                rh = (rh ^ (rh >> 13)) * 1274126177u;
+                double room_y = rp.y * 0.30 - floor(rp.y * 0.30);
+                double room_u = (fabs(n_use.x) > fabs(n_use.z)) ? (rp.z * 0.28 - floor(rp.z * 0.28))
+                                                                : (rp.x * 0.28 - floor(rp.x * 0.28));
+                int is_lit = ((rh & 7u) < 4u); /* ~50% of rooms occupied/lit */
+                double glow = (0.35 + 0.65 * (double)s->lamp_glow) * (is_lit ? 1.0 : 0.22);
+                double ir, ig, ib;
+                if ((rh & 8u) == 0u) {
+                    /* Warm study/dorm room */
+                    ir = 0.92 * glow; ig = 0.72 * glow; ib = 0.44 * glow;
+                } else {
+                    /* Cool lab/office room */
+                    ir = 0.58 * glow; ig = 0.74 * glow; ib = 0.90 * glow;
+                }
+                if (room_y > 0.80 && room_u > 0.22 && room_u < 0.78 && is_lit) {
+                    /* Ceiling strip light bar */
+                    ir = fmin(1.0, ir * 1.45 + 0.18);
+                    ig = fmin(1.0, ig * 1.45 + 0.18);
+                    ib = fmin(1.0, ib * 1.35 + 0.15);
+                } else if (room_y < 0.34 && ((room_u > 0.14 && room_u < 0.46) || (room_u > 0.62 && room_u < 0.86))) {
+                    /* LARPed dark desk / bookshelf / chair furniture silhouettes */
+                    ir *= 0.32; ig *= 0.30; ib *= 0.34;
+                }
+                double trans = 0.54 + 0.22 * (double)s->lamp_glow;
+                lr = lr * (1.0 - trans) + ir * trans;
+                lg = lg * (1.0 - trans) + ig * trans;
+                lb = lb * (1.0 - trans) + ib * trans;
+            }
             s->rgb[i] = (TtyRGB){
                 (unsigned char)(255.0 * fmin(1.0, lr)),
                 (unsigned char)(255.0 * fmin(1.0, lg)),
@@ -330,6 +404,35 @@ static inline void raster_depth_dda(double *restrict depth_buf, unsigned *restri
     raster_depth_dda_band(depth_buf, face_buf, fw, 0, fh, a, b, c, face);
 }
 
+static inline void setup_face_shading(Shading *s, TtyMesh mesh, const TtyChunkGrid *grid,
+                                      TtyVertex eye, unsigned face) {
+    TtyTriangle t = mesh.triangles[face];
+    TtyVertex v0 = mesh.vertices[t.a];
+    TtyVertex v1 = mesh.vertices[t.b];
+    TtyVertex v2 = mesh.vertices[t.c];
+    TtyVertex n = unit(cross(sub(v1, v0), sub(v2, v0)));
+    if (dot(n, sub(eye, v0)) < 0) n = (TtyVertex){-n.x, -n.y, -n.z};
+    s->normal = n;
+    s->albedo = unpack565(t.color565);
+    s->material = (unsigned char)(t.material & TTY_MAT_MASK);
+    s->has_smooth = 0;
+    if (grid && grid->vert_normals && t.a < grid->vert_cap && t.b < grid->vert_cap && t.c < grid->vert_cap) {
+        TtyNormal a = grid->vert_normals[t.a];
+        TtyNormal b = grid->vert_normals[t.b];
+        TtyNormal c = grid->vert_normals[t.c];
+        TtyVertex na = {a.x, a.y, a.z}, nb = {b.x, b.y, b.z}, nc = {c.x, c.y, c.z};
+        if (dot(na, n) < 0.0) na = (TtyVertex){-na.x, -na.y, -na.z};
+        if (dot(nb, n) < 0.0) nb = (TtyVertex){-nb.x, -nb.y, -nb.z};
+        if (dot(nc, n) < 0.0) nc = (TtyVertex){-nc.x, -nc.y, -nc.z};
+        /* Crease-preserving threshold: smooth curved domes/columns/fountains while keeping 90-deg walls crisp. */
+        if (dot(na, n) > 0.55 && dot(nb, n) > 0.55 && dot(nc, n) > 0.55) {
+            s->va = v0; s->vb = v1; s->vc = v2;
+            s->na = na; s->nb = nb; s->nc = nc;
+            s->has_smooth = 1;
+        }
+    }
+}
+
 #if defined(TTY_PTHREADS) && !defined(__wasm__)
 enum { TTY_MAX_WORKERS = 8 };
 typedef void (*TtyPoolFn)(int tid, int nthreads, void *ctx);
@@ -430,6 +533,7 @@ typedef struct {
     const TtyChunkGrid *grid;
     const unsigned *vis_id;
     const unsigned char *vis_no_clip;
+    const float *vis_min_z;
     const int *vis_y0;
     const int *vis_y1;
     unsigned n_vis;
@@ -447,11 +551,13 @@ static void mt_raster_band(int tid, int nt, void *vctx) {
     for (unsigned vi = 0; vi < c->n_vis; ++vi) {
         if (!c->vis_no_clip[vi]) continue;
         if (c->vis_y1[vi] < by0 || c->vis_y0[vi] >= by1) continue;
+        const int skip_detail = (c->vis_min_z[vi] > 105.0f);
         const TtyChunk *ch = &c->grid->chunks[c->vis_id[vi]];
         const unsigned end = ch->start + ch->count;
         for (unsigned k = ch->start; k < end; ++k) {
             unsigned fi = tids[k];
             TtyTriangle t = tris[fi];
+            if (skip_detail && (t.material & TTY_FLAG_DETAIL)) continue;
             TtyProjVert pa = vcache[t.a], pb = vcache[t.b], pc = vcache[t.c];
             ScreenVertexF sa = {pa.x, pa.y, pa.inv_z};
             ScreenVertexF sb = {pb.x, pb.y, pb.inv_z};
@@ -464,6 +570,7 @@ static void mt_raster_band(int tid, int nt, void *vctx) {
 typedef struct {
     TtyFrame sub_frame;
     TtyMesh mesh;
+    const TtyChunkGrid *grid;
     Shading base_s;
     TtyVertex eye;
     const double *sub_depth;
@@ -487,14 +594,7 @@ static void mt_shade_band(int tid, int nt, void *vctx) {
             unsigned face = c->sub_faces[i];
             if (face != last_face) {
                 last_face = face;
-                TtyTriangle t = c->mesh.triangles[face];
-                TtyVertex v0 = c->mesh.vertices[t.a];
-                TtyVertex v1 = c->mesh.vertices[t.b];
-                TtyVertex v2 = c->mesh.vertices[t.c];
-                TtyVertex n = unit(cross(sub(v1, v0), sub(v2, v0)));
-                if (dot(n, sub(c->eye, v0)) < 0) n = (TtyVertex){-n.x, -n.y, -n.z};
-                s.normal = n;
-                s.albedo = unpack565(t.color565);
+                setup_face_shading(&s, c->mesh, c->grid, c->eye, face);
             }
             (void)shade(c->sub_frame, &s, x, y, d, i);
         }
@@ -656,7 +756,7 @@ static void draw_chunks(TtyFrame frame, TtyMesh mesh, TtyChunkGrid *grid,
                 }
             }
         }
-        MtRasterCtx rctx = {frame, mesh, grid, vis_id, vis_no_clip, vis_y0, vis_y1, n_vis};
+        MtRasterCtx rctx = {frame, mesh, grid, vis_id, vis_no_clip, vis_min_z, vis_y0, vis_y1, n_vis};
         tty_pool_run(mt_raster_band, &rctx);
         /* Draw only the few near-plane-straddling chunks (no_clip == 0) sequentially. */
         for (unsigned vi = 0; vi < n_vis; ++vi) {
@@ -727,6 +827,7 @@ static void draw_chunks(TtyFrame frame, TtyMesh mesh, TtyChunkGrid *grid,
             if (occluded) continue;
         }
         const unsigned end = ch->start + ch->count;
+        const int skip_detail = (vis_min_z[vi] > 105.0f);
         if (use_fast_dda && no_clip) {
             const TtyVertex *restrict verts = mesh.vertices;
             const TtyTriangle *restrict tris = mesh.triangles;
@@ -735,6 +836,7 @@ static void draw_chunks(TtyFrame frame, TtyMesh mesh, TtyChunkGrid *grid,
                 for (unsigned k = ch->start; k < end; ++k) {
                     unsigned fi = tids[k];
                     TtyTriangle t = tris[fi];
+                    if (skip_detail && (t.material & TTY_FLAG_DETAIL)) continue;
                     unsigned ia_i = t.a, ib_i = t.b, ic_i = t.c;
                     ScreenVertexF sa, sb, sc;
                     if (vstamp[ia_i] != stamp) {
@@ -774,6 +876,7 @@ static void draw_chunks(TtyFrame frame, TtyMesh mesh, TtyChunkGrid *grid,
                 for (unsigned k = ch->start; k < end; ++k) {
                     unsigned fi = tids[k];
                     TtyTriangle t = tris[fi];
+                    if (skip_detail && (t.material & TTY_FLAG_DETAIL)) continue;
                     TtyVertex va = verts[t.a], vb = verts[t.b], vc = verts[t.c];
                     float az = m20 * (float)va.x + m21 * (float)va.y + m22 * (float)va.z + m23;
                     float bz = m20 * (float)vb.x + m21 * (float)vb.y + m22 * (float)vb.z + m23;
@@ -940,6 +1043,40 @@ unsigned char tty_codec_infer(const signed char x[12]) {
         }
     }
     return (unsigned char)(best_i + 1);
+}
+
+static inline signed char q_u7(float v) {
+    float c = clamp01(v) * 127.0f + 0.5f;
+    int q = (int)c;
+    if (q < 0) q = 0;
+    if (q > 127) q = 127;
+    return (signed char)q;
+}
+
+static void tty_gi_infer(const signed char x[TTY_GI_IN], unsigned char out_rgb[TTY_GI_OUT]) {
+    int32_t h[TTY_GI_HIDDEN];
+    for (int j = 0; j < TTY_GI_HIDDEN; ++j) {
+        const int8_t *w = &tty_gi_w1[j * TTY_GI_IN];
+        int32_t acc = tty_gi_b1[j];
+        for (int k = 0; k < TTY_GI_IN; ++k) {
+            acc += (int32_t)w[k] * (int32_t)x[k];
+        }
+        if (acc < 0) acc = 0;
+        acc >>= TTY_GI_SHIFT1;
+        if (acc > 127) acc = 127;
+        h[j] = acc;
+    }
+    for (int o = 0; o < TTY_GI_OUT; ++o) {
+        const int8_t *w = &tty_gi_w2[o * TTY_GI_HIDDEN];
+        int32_t acc = tty_gi_b2[o];
+        for (int j = 0; j < TTY_GI_HIDDEN; ++j) {
+            acc += (int32_t)w[j] * h[j];
+        }
+        acc >>= TTY_GI_SHIFT2;
+        if (acc < 0) acc = 0;
+        if (acc > 127) acc = 127;
+        out_rgb[o] = (unsigned char)acc;
+    }
 }
 
 void tty_solve_shapes(TtyFrame frame, TtySubBuffer sub,
@@ -1551,16 +1688,18 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
         Camera cam = camera_for(view);
         draw_chunks(sub_frame, mesh, opts ? opts->chunks : NULL, cam, NULL, opts ? opts->render_dist : 0.0f);
         lights.sun = shadow ? shadow->sun : unit(lights.sun);
-        Shading s = {.camera = cam, .lights = lights, .shadow = shadow, .rgb = sbuf.rgb};
+        Shading s = {.camera = cam, .lights = lights, .shadow = shadow, .rgb = sbuf.rgb,
+                     .lamp_glow = opts ? opts->lamp_glow : 0.0f};
         TtyVertex t0 = cam.target;
         TtyVertex eye = {
             t0.x + cam.sy * cam.cp * cam.distance,
             t0.y - cam.sp * cam.distance,
             t0.z - cam.cy * cam.cp * cam.distance,
         };
+        const TtyChunkGrid *cgrid = opts ? opts->chunks : NULL;
 #if defined(TTY_PTHREADS) && !defined(__wasm__)
         if (g_pool_threads > 1) {
-            MtShadeCtx sctx = {sub_frame, mesh, s, eye, sbuf.depth, sbuf.faces};
+            MtShadeCtx sctx = {sub_frame, mesh, cgrid, s, eye, sbuf.depth, sbuf.faces};
             tty_pool_run(mt_shade_band, &sctx);
         } else
 #endif
@@ -1575,14 +1714,7 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
                     unsigned face = sbuf.faces[i];
                     if (face != last_face) {
                         last_face = face;
-                        TtyTriangle t = mesh.triangles[face];
-                        TtyVertex v0 = mesh.vertices[t.a];
-                        TtyVertex v1 = mesh.vertices[t.b];
-                        TtyVertex v2 = mesh.vertices[t.c];
-                        TtyVertex n = unit(cross(sub(v1, v0), sub(v2, v0)));
-                        if (dot(n, sub(eye, v0)) < 0) n = (TtyVertex){-n.x, -n.y, -n.z};
-                        s.normal = n;
-                        s.albedo = unpack565(t.color565);
+                        setup_face_shading(&s, mesh, cgrid, eye, face);
                     }
                     (void)shade(sub_frame, &s, x, y, d, i);
                 }
@@ -1633,48 +1765,50 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
                 unsigned fb = bd > 0.0 ? sbuf.faces[ib] : ~0u;
 
                 /* Apply subtle material color tint only when triangle has no explicit RGB albedo. */
-                if (ft < mesh.count && mesh.triangles[ft].material > TTY_MAT_DEFAULT &&
-                    mesh.triangles[ft].material <= TTY_MAT_ATMO) {
-                    unsigned m0 = mesh.triangles[ft].material;
-                    if (!mesh.triangles[ft].color565) {
-                        TtyRGB tint = k_mat_tints[m0];
-                        ct = (TtyRGB){
-                            (unsigned char)((ct.r * 3u + (ct.r * tint.r) / 255u) >> 2),
-                            (unsigned char)((ct.g * 3u + (ct.g * tint.g) / 255u) >> 2),
-                            (unsigned char)((ct.b * 3u + (ct.b * tint.b) / 255u) >> 2),
-                        };
-                    }
-                    if (m0 == TTY_MAT_WATER && use_sky) {
-                        float w1 = (float)sin((double)(cx * 0.55f + cy * 1.15f + opts->time_phase * 3.1f));
-                        float w2 = (float)cos((double)(cx * 0.90f - cy * 0.70f - opts->time_phase * 2.2f));
-                        float wave = 0.16f + 0.10f * (w1 * 0.65f + w2 * 0.35f);
-                        ct = lerp_rgb(ct, opts->sky_horizon, clamp01(wave));
-                        if (w1 * w2 > 0.72f) ct = lerp_rgb(ct, (TtyRGB){225, 244, 255}, 0.35f);
-                    } else if (m0 == TTY_MAT_FOLIAGE && opts->time_phase > 0.0f) {
-                        float rustle = 0.94f + 0.09f * (float)sin((double)(cx * 0.8f + cy * 0.6f + opts->time_phase * 3.4f));
-                        ct = scale_rgb(ct, rustle);
+                if (ft < mesh.count) {
+                    unsigned m0 = mesh.triangles[ft].material & TTY_MAT_MASK;
+                    if (m0 > TTY_MAT_DEFAULT && m0 <= TTY_MAT_ATMO) {
+                        if (!mesh.triangles[ft].color565) {
+                            TtyRGB tint = k_mat_tints[m0];
+                            ct = (TtyRGB){
+                                (unsigned char)((ct.r * 3u + (ct.r * tint.r) / 255u) >> 2),
+                                (unsigned char)((ct.g * 3u + (ct.g * tint.g) / 255u) >> 2),
+                                (unsigned char)((ct.b * 3u + (ct.b * tint.b) / 255u) >> 2),
+                            };
+                        }
+                        if (m0 == TTY_MAT_WATER && use_sky) {
+                            float w1 = (float)sin((double)(cx * 0.55f + cy * 1.15f + opts->time_phase * 3.1f));
+                            float w2 = (float)cos((double)(cx * 0.90f - cy * 0.70f - opts->time_phase * 2.2f));
+                            float wave = 0.16f + 0.10f * (w1 * 0.65f + w2 * 0.35f);
+                            ct = lerp_rgb(ct, opts->sky_horizon, clamp01(wave));
+                            if (w1 * w2 > 0.72f) ct = lerp_rgb(ct, (TtyRGB){225, 244, 255}, 0.35f);
+                        } else if (m0 == TTY_MAT_FOLIAGE && opts->time_phase > 0.0f) {
+                            float rustle = 0.94f + 0.09f * (float)sin((double)(cx * 0.8f + cy * 0.6f + opts->time_phase * 3.4f));
+                            ct = scale_rgb(ct, rustle);
+                        }
                     }
                 }
-                if (fb < mesh.count && mesh.triangles[fb].material > TTY_MAT_DEFAULT &&
-                    mesh.triangles[fb].material <= TTY_MAT_ATMO) {
-                    unsigned m1 = mesh.triangles[fb].material;
-                    if (!mesh.triangles[fb].color565) {
-                        TtyRGB tint = k_mat_tints[m1];
-                        cb = (TtyRGB){
-                            (unsigned char)((cb.r * 3u + (cb.r * tint.r) / 255u) >> 2),
-                            (unsigned char)((cb.g * 3u + (cb.g * tint.g) / 255u) >> 2),
-                            (unsigned char)((cb.b * 3u + (cb.b * tint.b) / 255u) >> 2),
-                        };
-                    }
-                    if (m1 == TTY_MAT_WATER && use_sky) {
-                        float w1 = (float)sin((double)(cx * 0.55f + (cy + 0.5f) * 1.15f + opts->time_phase * 3.1f));
-                        float w2 = (float)cos((double)(cx * 0.90f - (cy + 0.5f) * 0.70f - opts->time_phase * 2.2f));
-                        float wave = 0.16f + 0.10f * (w1 * 0.65f + w2 * 0.35f);
-                        cb = lerp_rgb(cb, opts->sky_horizon, clamp01(wave));
-                        if (w1 * w2 > 0.72f) cb = lerp_rgb(cb, (TtyRGB){225, 244, 255}, 0.35f);
-                    } else if (m1 == TTY_MAT_FOLIAGE && opts->time_phase > 0.0f) {
-                        float rustle = 0.94f + 0.09f * (float)sin((double)(cx * 0.8f + (cy + 0.5f) * 0.6f + opts->time_phase * 3.4f));
-                        cb = scale_rgb(cb, rustle);
+                if (fb < mesh.count) {
+                    unsigned m1 = mesh.triangles[fb].material & TTY_MAT_MASK;
+                    if (m1 > TTY_MAT_DEFAULT && m1 <= TTY_MAT_ATMO) {
+                        if (!mesh.triangles[fb].color565) {
+                            TtyRGB tint = k_mat_tints[m1];
+                            cb = (TtyRGB){
+                                (unsigned char)((cb.r * 3u + (cb.r * tint.r) / 255u) >> 2),
+                                (unsigned char)((cb.g * 3u + (cb.g * tint.g) / 255u) >> 2),
+                                (unsigned char)((cb.b * 3u + (cb.b * tint.b) / 255u) >> 2),
+                            };
+                        }
+                        if (m1 == TTY_MAT_WATER && use_sky) {
+                            float w1 = (float)sin((double)(cx * 0.55f + (cy + 0.5f) * 1.15f + opts->time_phase * 3.1f));
+                            float w2 = (float)cos((double)(cx * 0.90f - (cy + 0.5f) * 0.70f - opts->time_phase * 2.2f));
+                            float wave = 0.16f + 0.10f * (w1 * 0.65f + w2 * 0.35f);
+                            cb = lerp_rgb(cb, opts->sky_horizon, clamp01(wave));
+                            if (w1 * w2 > 0.72f) cb = lerp_rgb(cb, (TtyRGB){225, 244, 255}, 0.35f);
+                        } else if (m1 == TTY_MAT_FOLIAGE && opts->time_phase > 0.0f) {
+                            float rustle = 0.94f + 0.09f * (float)sin((double)(cx * 0.8f + (cy + 0.5f) * 0.6f + opts->time_phase * 3.4f));
+                            cb = scale_rgb(cb, rustle);
+                        }
                     }
                 }
 
@@ -1709,7 +1843,7 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
                 float ml = 0.299f * mr + 0.587f * mg + 0.114f * mb;
                 char g_out;
                 float bg_scale = 0.85f;
-                unsigned mat = (ft < mesh.count) ? mesh.triangles[ft].material : TTY_MAT_DEFAULT;
+                unsigned mat = (ft < mesh.count) ? (mesh.triangles[ft].material & TTY_MAT_MASK) : TTY_MAT_DEFAULT;
 
                 if (do_anchor && dist_c < 75.0 && mat > TTY_MAT_STONE && mat <= TTY_MAT_ATMO) {
                     const char *alpha = k_mat_alphabets[mat];
@@ -1766,7 +1900,11 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
         Camera cam = camera_for(view);
         draw_chunks(sub_frame, mesh, opts ? opts->chunks : NULL, cam, NULL, opts ? opts->render_dist : 0.0f);
         lights.sun = shadow ? shadow->sun : unit(lights.sun);
-        Shading s = {.camera = cam, .lights = lights, .shadow = shadow, .rgb = sbuf.rgb};
+        const TtyChunkGrid *grid2x4 = opts ? opts->chunks : NULL;
+        Shading s = {
+            .camera = cam, .lights = lights, .shadow = shadow, .rgb = sbuf.rgb,
+            .lamp_glow = opts ? opts->lamp_glow : 0.0f,
+        };
         TtyVertex t0 = cam.target;
         TtyVertex eye = {
             t0.x + cam.sy * cam.cp * cam.distance,
@@ -1783,14 +1921,7 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
                 unsigned face = sbuf.faces[i];
                 if (face != last_face) {
                     last_face = face;
-                    TtyTriangle t = mesh.triangles[face];
-                    TtyVertex v0 = mesh.vertices[t.a];
-                    TtyVertex v1 = mesh.vertices[t.b];
-                    TtyVertex v2 = mesh.vertices[t.c];
-                    TtyVertex n = unit(cross(sub(v1, v0), sub(v2, v0)));
-                    if (dot(n, sub(eye, v0)) < 0) n = (TtyVertex){-n.x, -n.y, -n.z};
-                    s.normal = n;
-                    s.albedo = unpack565(t.color565);
+                    setup_face_shading(&s, mesh, grid2x4, eye, face);
                 }
                 (void)shade(sub_frame, &s, x, y, d, i);
             }
@@ -1867,7 +1998,7 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
                     cam.sy * vx + cam.cy * rz + t0.z,
                 };
                 unsigned h = tty_world_hash(wp, cached_n, 1.0 / d);
-                unsigned mat = mesh.triangles[face].material;
+                unsigned mat = mesh.triangles[face].material & TTY_MAT_MASK;
 
                 if (mat > TTY_MAT_DEFAULT && mat <= TTY_MAT_ATMO) {
                     /* When an explicit Style Mix is active (> 0.35), let the user's
@@ -2217,6 +2348,76 @@ void tty_postprocess(TtyFrame frame, TtyRGB *fg_rgb, TtyRGB *bg_rgb,
         }
     }
 
+    /* 1.5. Real-Time Neural Global Illumination (PR-15): 468-byte int8 2-bounce radiosity shader.
+       Reuses caller's bloom scratch buffers (zero heap allocations). */
+    if (opts->enable_gi && fg_rgb && scratch.bloom_r && scratch.bloom_g && scratch.bloom_b) {
+        for (size_t i = 0; i < count; ++i) {
+            TtyRGB f0 = fg_rgb[i];
+            if (bg_rgb) {
+                TtyRGB b0 = bg_rgb[i];
+                scratch.bloom_r[i] = ((float)f0.r + (float)b0.r) * (0.5f / 255.0f);
+                scratch.bloom_g[i] = ((float)f0.g + (float)b0.g) * (0.5f / 255.0f);
+                scratch.bloom_b[i] = ((float)f0.b + (float)b0.b) * (0.5f / 255.0f);
+            } else {
+                scratch.bloom_r[i] = f0.r * (1.0f / 255.0f);
+                scratch.bloom_g[i] = f0.g * (1.0f / 255.0f);
+                scratch.bloom_b[i] = f0.b * (1.0f / 255.0f);
+            }
+        }
+        static const int gi_nx[4] = {-2, 2, 0, 0};
+        static const int gi_ny[4] = {0, 0, -2, 2};
+        static const int gi_wx[4] = {-7, 7, -4, 4};
+        static const int gi_wy[4] = {0, 0, -5, 5};
+        for (int y = 0; y < height; ++y) {
+            const size_t row = (size_t)y * (size_t)width;
+            for (int x = 0; x < width; ++x) {
+                const size_t i = row + (size_t)x;
+                if (frame.depth[i] <= 0.0) continue;
+                float r = scratch.bloom_r[i];
+                float g = scratch.bloom_g[i];
+                float b = scratch.bloom_b[i];
+                float nr = r, ng = g, nb = b;
+                float wr = r, wg = g, wb = b;
+                for (int k = 0; k < 4; ++k) {
+                    int x1 = x + gi_nx[k]; if (x1 < 0) x1 = 0; else if (x1 >= width) x1 = width - 1;
+                    int y1 = y + gi_ny[k]; if (y1 < 0) y1 = 0; else if (y1 >= height) y1 = height - 1;
+                    size_t i1 = (size_t)y1 * (size_t)width + (size_t)x1;
+                    nr += scratch.bloom_r[i1]; ng += scratch.bloom_g[i1]; nb += scratch.bloom_b[i1];
+
+                    int x2 = x + gi_wx[k]; if (x2 < 0) x2 = 0; else if (x2 >= width) x2 = width - 1;
+                    int y2 = y + gi_wy[k]; if (y2 < 0) y2 = 0; else if (y2 >= height) y2 = height - 1;
+                    size_t i2 = (size_t)y2 * (size_t)width + (size_t)x2;
+                    wr += scratch.bloom_r[i2]; wg += scratch.bloom_g[i2]; wb += scratch.bloom_b[i2];
+                }
+                nr *= 0.2f; ng *= 0.2f; nb *= 0.2f;
+                wr *= 0.2f; wg *= 0.2f; wb *= 0.2f;
+                float lum = 0.299f * r + 0.587f * g + 0.114f * b;
+                float wlum = 0.299f * wr + 0.587f * wg + 0.114f * wb;
+                float enc = clamp01((wlum - lum) * 1.8f + 0.35f);
+                float wmax = wr > wg ? (wr > wb ? wr : wb) : (wg > wb ? wg : wb);
+                float wmin = wr < wg ? (wr < wb ? wr : wb) : (wg < wb ? wg : wb);
+                signed char feat[TTY_GI_IN] = {
+                    q_u7(r), q_u7(g), q_u7(b),
+                    q_u7(nr), q_u7(ng), q_u7(nb),
+                    q_u7(wr), q_u7(wg), q_u7(wb),
+                    q_u7(lum), q_u7(enc), q_u7(wmax - wmin),
+                };
+                unsigned char gi[3];
+                tty_gi_infer(feat, gi);
+                int fr = (int)fg_rgb[i].r + (int)gi[0]; if (fr > 255) fr = 255;
+                int fg = (int)fg_rgb[i].g + (int)gi[1]; if (fg > 255) fg = 255;
+                int fb = (int)fg_rgb[i].b + (int)gi[2]; if (fb > 255) fb = 255;
+                fg_rgb[i] = (TtyRGB){(unsigned char)fr, (unsigned char)fg, (unsigned char)fb};
+                if (bg_rgb) {
+                    int br2 = (int)bg_rgb[i].r + (int)gi[0]; if (br2 > 255) br2 = 255;
+                    int bg2 = (int)bg_rgb[i].g + (int)gi[1]; if (bg2 > 255) bg2 = 255;
+                    int bb2 = (int)bg_rgb[i].b + (int)gi[2]; if (bb2 > 255) bb2 = 255;
+                    bg_rgb[i] = (TtyRGB){(unsigned char)br2, (unsigned char)bg2, (unsigned char)bb2};
+                }
+            }
+        }
+    }
+
     /* 2. Distance fog & vertical sky/horizon gradient. */
     if (opts->enable_fog) {
         const float fstart = opts->fog_start;
@@ -2224,57 +2425,108 @@ void tty_postprocess(TtyFrame frame, TtyRGB *fg_rgb, TtyRGB *bg_rgb,
         const float inv_span = 1.0f / (fend - fstart);
         static const char atmo_glyphs[4] = {'`', '.', '\'', ':'};
         const float inv_h = height > 1 ? 1.0f / (float)(height - 1) : 0.0f;
+        const int sky3d = opts->use_3d_sky;
+        const float cy_cam = sky3d ? (float)cos((double)opts->cam_yaw) : 1.0f;
+        const float sy_cam = sky3d ? (float)sin((double)opts->cam_yaw) : 0.0f;
+        const float cp_cam = sky3d ? (float)cos((double)opts->cam_pitch) : 1.0f;
+        const float sp_cam = sky3d ? (float)sin((double)opts->cam_pitch) : 0.0f;
+        const float half_w = (float)width * 0.5f;
+        const float half_h = (float)height * 0.5f;
+        const float inv_hh = half_h > 1e-4f ? (1.0f / half_h) : 1.0f;
+        const float aspect_f = (float)(frame.cell_aspect > 0.0 ? frame.cell_aspect : 0.5);
 
         for (int y = 0; y < height; ++y) {
             const float ty = (float)y * inv_h;
-            /* Smooth horizon ramp */
-            const float sky_t = ty * ty * (3.0f - 2.0f * ty);
-            const TtyRGB sky = lerp_rgb(opts->sky_top, opts->sky_horizon, sky_t);
+            /* Smooth horizon ramp (2D fallback when use_3d_sky == 0) */
+            const float sky_t2d = ty * ty * (3.0f - 2.0f * ty);
+            const TtyRGB sky2d = lerp_rgb(opts->sky_top, opts->sky_horizon, sky_t2d);
             const size_t row = (size_t)y * (size_t)width;
             for (int x = 0; x < width; ++x) {
                 const size_t i = row + (size_t)x;
                 const double d = frame.depth[i];
                 if (d <= 0.0) {
-                    TtyRGB c_sky = sky;
+                    /* Compute true 3D world ray direction when use_3d_sky == 1 so sky/clouds/moon
+                       stay anchored in the 3D world instead of glued to the camera! */
+                    float elev = 1.0f - ty;
+                    float az_x = (float)x * 0.052f;
+                    float az_y = (float)y * 0.22f;
+                    TtyRGB c_sky = sky2d;
+                    if (sky3d) {
+                        float vx = ((float)x + 0.5f - half_w) * aspect_f * inv_hh;
+                        float vy = (half_h - (float)y - 0.5f) * inv_hh;
+                        float vz = 1.0f;
+                        float rlen = 1.0f / (float)sqrt((double)(vx * vx + vy * vy + vz * vz));
+                        vx *= rlen; vy *= rlen; vz *= rlen;
+                        float r_y = cp_cam * vy + sp_cam * vz;
+                        float r_z = cp_cam * vz - sp_cam * vy;
+                        float wx = cy_cam * vx - sy_cam * r_z;
+                        float wz = sy_cam * vx + cy_cam * r_z;
+                        elev = r_y;
+                        /* Horizon at elev=0, zenith at elev>=0.68 */
+                        float ht = clamp01(1.0f - clamp01((elev + 0.06f) * 1.45f));
+                        float ht_s = ht * ht * (3.0f - 2.0f * ht);
+                        c_sky = lerp_rgb(opts->sky_top, opts->sky_horizon, ht_s);
+                        /* World-anchored sky dome plane coordinates for clouds/stars */
+                        float dome_s = 1.0f / (elev > 0.14f ? elev : 0.14f);
+                        az_x = wx * dome_s * 1.35f;
+                        az_y = wz * dome_s * 1.35f;
+                    }
                     if (opts->lightning > 0.01f) {
                         c_sky = lerp_rgb(c_sky, (TtyRGB){210, 225, 255}, opts->lightning * 0.65f);
                     }
                     if (bg_rgb) bg_rgb[i] = c_sky;
                     if (fg_rgb) fg_rgb[i] = c_sky;
 
-                    /* Drifting layered sky clouds (soft atmospheric puffs, no harsh symbol cutouts). */
+                    /* Drifting 3D sky-dome clouds */
                     int drew_cloud = 0;
-                    if (opts->sky_clouds > 0.05f && ty < 0.76f) {
-                        float u = (float)x * 0.052f + opts->weather_time * (0.14f + opts->wind * 0.28f);
-                        float v = (float)y * 0.22f;
+                    if (opts->sky_clouds > 0.05f && elev > 0.04f) {
+                        float u = az_x + opts->weather_time * (0.04f + opts->wind * 0.08f);
+                        float v = az_y + opts->weather_time * 0.02f;
                         float n1 = (float)sin((double)u) * (float)cos((double)(v + u * 0.25f));
                         float n2 = (float)sin((double)(u * 1.9f - v * 1.3f + 1.3f));
                         float n3 = (float)cos((double)(u * 0.45f + v * 0.8f));
                         float cval = (n1 * 0.50f + n2 * 0.30f + n3 * 0.20f) * 0.5f + 0.5f;
                         float thresh = 0.96f - opts->sky_clouds * 0.56f;
                         if (cval > thresh) {
-                            float cf = clamp01((cval - thresh) * 2.2f) * (1.0f - ty * 0.85f);
+                            float horizon_fade = clamp01((elev - 0.04f) * 4.5f);
+                            float cf = clamp01((cval - thresh) * 2.2f) * horizon_fade;
                             TtyRGB cloud_hi = opts->sky_stars ? (TtyRGB){54, 66, 94}
                                             : (opts->weather == TTY_WEATHER_STORM ? (TtyRGB){64, 70, 86}
                                                : lerp_rgb((TtyRGB){226, 232, 242}, opts->sky_horizon, 0.28f));
-                            TtyRGB blended = lerp_rgb(c_sky, cloud_hi, cf * 0.68f);
+                            TtyRGB blended = lerp_rgb(c_sky, cloud_hi, cf * 0.65f);
                             if (bg_rgb) bg_rgb[i] = blended;
-                            if (fg_rgb) fg_rgb[i] = lerp_rgb(blended, cloud_hi, 0.18f);
-                            if (frame.glyphs && cf > 0.42f) frame.glyphs[i] = '.';
+                            if (fg_rgb) fg_rgb[i] = lerp_rgb(blended, cloud_hi, 0.16f);
+                            if (frame.glyphs && cf > 0.45f) frame.glyphs[i] = '.';
                             drew_cloud = 1;
                         }
                     }
-                    if (!drew_cloud && opts->sky_stars && frame.glyphs && ty < 0.65f) {
-                        /* Glowing ASCII moon in upper-right sky + twinkling starfield */
-                        int mx = (width * 3) / 4, my = height / 6;
-                        int dmx = x - mx, dmy = (y - my) * 2;
-                        int mr2 = dmx * dmx + dmy * dmy;
-                        if (mr2 <= 5) {
-                            frame.glyphs[i] = mr2 <= 1 ? '@' : 'o';
-                            if (fg_rgb) fg_rgb[i] = (TtyRGB){248, 244, 218};
-                            if (bg_rgb) bg_rgb[i] = lerp_rgb(c_sky, (TtyRGB){90, 96, 124}, 0.55f);
+                    if (!drew_cloud && opts->sky_stars && frame.glyphs && elev > 0.06f) {
+                        /* 3D world-anchored moon (fixed in NE sky) & twinkling starfield */
+                        int is_moon = 0;
+                        if (sky3d) {
+                            float mdx = az_x - 1.15f, mdy = az_y - 1.45f;
+                            float md2 = mdx * mdx + mdy * mdy;
+                            if (md2 < 0.032f && elev > 0.25f) {
+                                frame.glyphs[i] = md2 < 0.010f ? '@' : 'o';
+                                if (fg_rgb) fg_rgb[i] = (TtyRGB){248, 244, 218};
+                                if (bg_rgb) bg_rgb[i] = lerp_rgb(c_sky, (TtyRGB){120, 128, 160}, 0.55f);
+                                is_moon = 1;
+                            }
                         } else {
-                            unsigned h = cell_hash(x, y);
+                            int mx = (width * 3) / 4, my = height / 6;
+                            int dmx = x - mx, dmy = (y - my) * 2;
+                            int mr2 = dmx * dmx + dmy * dmy;
+                            if (mr2 <= 5) {
+                                frame.glyphs[i] = mr2 <= 1 ? '@' : 'o';
+                                if (fg_rgb) fg_rgb[i] = (TtyRGB){248, 244, 218};
+                                if (bg_rgb) bg_rgb[i] = lerp_rgb(c_sky, (TtyRGB){90, 96, 124}, 0.55f);
+                                is_moon = 1;
+                            }
+                        }
+                        if (!is_moon) {
+                            int sx = sky3d ? (int)floor((double)(az_x * 26.0f)) : x;
+                            int sy = sky3d ? (int)floor((double)(az_y * 26.0f)) : y;
+                            unsigned h = cell_hash(sx, sy);
                             if ((h & 127u) == 0u) {
                                 float tw = 0.55f + 0.45f * (float)sin((double)(opts->weather_time * 2.4f + (float)(h & 31u)));
                                 frame.glyphs[i] = (h & 256u) ? '.' : ((h & 512u) ? '\'' : '`');
@@ -2293,7 +2545,7 @@ void tty_postprocess(TtyFrame frame, TtyRGB *fg_rgb, TtyRGB *bg_rgb,
                 const float dist = (float)(1.0 / d);
                 const float f = clamp01((dist - fstart) * inv_span);
                 if (f > 0.0f) {
-                    const TtyRGB fog_col = lerp_rgb(sky, opts->sky_horizon, 0.5f);
+                    const TtyRGB fog_col = lerp_rgb(sky2d, opts->sky_horizon, 0.5f);
                     if (fg_rgb) fg_rgb[i] = lerp_rgb(fg_rgb[i], fog_col, f);
                     if (bg_rgb) bg_rgb[i] = lerp_rgb(bg_rgb[i], fog_col, f);
                     if (frame.glyphs && f > 0.32f && frame.glyphs[i] != ' ' &&
@@ -2400,6 +2652,9 @@ void tty_postprocess(TtyFrame frame, TtyRGB *fg_rgb, TtyRGB *bg_rgb,
     if ((opts->weather >= TTY_WEATHER_RAIN || opts->fireflies > 0.05f) && frame.glyphs && fg_rgb) {
         const float wt = opts->weather_time;
         const float wind = opts->wind > 0.0f ? opts->wind : 0.45f;
+        /* Anchor rain/snow/fireflies to camera yaw & pitch so turning your head pans past them! */
+        const int yaw_off = opts->use_3d_sky ? (int)floor((double)(opts->cam_yaw * 46.0f)) : 0;
+        const int pit_off = opts->use_3d_sky ? (int)floor((double)(opts->cam_pitch * 28.0f)) : 0;
         if (opts->weather == TTY_WEATHER_RAIN || opts->weather == TTY_WEATHER_STORM) {
             int density_mask = (opts->weather == TTY_WEATHER_STORM) ? 31 : 63;
             int fall_y = (int)floor((double)(wt * 42.0f));
@@ -2408,9 +2663,8 @@ void tty_postprocess(TtyFrame frame, TtyRGB *fg_rgb, TtyRGB *bg_rgb,
             for (int y = 0; y < height; ++y) {
                 size_t row = (size_t)y * (size_t)width;
                 for (int x = 0; x < width; ++x) {
-                    /* Two parallax depth layers of rain */
-                    int rx = x + (int)((float)y * wind * 0.45f) + slant_x;
-                    int ry = y - fall_y;
+                    int rx = x - yaw_off + (int)((float)(y + pit_off) * wind * 0.45f) + slant_x;
+                    int ry = y + pit_off - fall_y;
                     unsigned h = cell_hash(rx, ry >> 1);
                     if ((h & (unsigned)density_mask) == 0u) {
                         size_t i = row + (size_t)x;
@@ -2423,9 +2677,9 @@ void tty_postprocess(TtyFrame frame, TtyRGB *fg_rgb, TtyRGB *bg_rgb,
             int fall_y = (int)floor((double)(wt * 7.5f));
             for (int y = 0; y < height; ++y) {
                 size_t row = (size_t)y * (size_t)width;
-                int drift = (int)floor((double)(sin((double)(wt * 1.4f + (float)y * 0.18f)) * (2.5f + wind * 2.0f)));
+                int drift = (int)floor((double)(sin((double)(wt * 1.4f + (float)(y + pit_off) * 0.18f)) * (2.5f + wind * 2.0f)));
                 for (int x = 0; x < width; ++x) {
-                    unsigned h = cell_hash(x + drift, y - fall_y);
+                    unsigned h = cell_hash(x - yaw_off + drift, y + pit_off - fall_y);
                     if ((h & 63u) == 0u) {
                         size_t i = row + (size_t)x;
                         frame.glyphs[i] = (h & 128u) ? '*' : ((h & 256u) ? '+' : '.');
@@ -2439,8 +2693,8 @@ void tty_postprocess(TtyFrame frame, TtyRGB *fg_rgb, TtyRGB *bg_rgb,
             for (int y = y_start; y < height - 1; ++y) {
                 size_t row = (size_t)y * (size_t)width;
                 for (int x = 0; x < width; ++x) {
-                    int fx = x + (int)floor((double)(sin((double)(wt * 0.9f + (float)y * 0.4f)) * 2.0f));
-                    int fy = y + (int)floor((double)(cos((double)(wt * 0.7f + (float)x * 0.3f)) * 1.5f));
+                    int fx = x - yaw_off + (int)floor((double)(sin((double)(wt * 0.9f + (float)y * 0.4f)) * 2.0f));
+                    int fy = y + pit_off + (int)floor((double)(cos((double)(wt * 0.7f + (float)x * 0.3f)) * 1.5f));
                     unsigned h = cell_hash(fx, fy);
                     if ((h & 511u) == 0u) {
                         float pulse = 0.5f + 0.5f * (float)sin((double)(wt * 4.5f + (float)(h & 63u)));
@@ -3087,6 +3341,40 @@ void tty_build_chunks(TtyMesh mesh, TtyChunkGrid *grid) {
         unsigned cid = (unsigned)((iz * ny + iy) * nx + ix);
         unsigned pid = map_id[cid];
         grid->tri_indices[cursor[pid]++] = (unsigned)i;
+    }
+
+    /* Optional area-weighted smooth vertex normals (zero steady-state allocs). */
+    if (grid->vert_normals && grid->vert_cap > 0) {
+        size_t max_v = 0;
+        for (size_t i = 0; i < mesh.count; ++i) {
+            TtyTriangle t = mesh.triangles[i];
+            if (t.a >= max_v) max_v = (size_t)t.a + 1;
+            if (t.b >= max_v) max_v = (size_t)t.b + 1;
+            if (t.c >= max_v) max_v = (size_t)t.c + 1;
+        }
+        if (max_v > grid->vert_cap) max_v = grid->vert_cap;
+        memset(grid->vert_normals, 0, max_v * sizeof *grid->vert_normals);
+        for (size_t i = 0; i < mesh.count; ++i) {
+            TtyTriangle t = mesh.triangles[i];
+            if (t.a >= max_v || t.b >= max_v || t.c >= max_v) continue;
+            TtyVertex a = mesh.vertices[t.a], b = mesh.vertices[t.b], c = mesh.vertices[t.c];
+            TtyVertex fn = cross(sub(b, a), sub(c, a));
+            float nx_f = (float)fn.x, ny_f = (float)fn.y, nz_f = (float)fn.z;
+            unsigned idxs[3] = {t.a, t.b, t.c};
+            for (int k = 0; k < 3; ++k) {
+                grid->vert_normals[idxs[k]].x += nx_f;
+                grid->vert_normals[idxs[k]].y += ny_f;
+                grid->vert_normals[idxs[k]].z += nz_f;
+            }
+        }
+        for (size_t v = 0; v < max_v; ++v) {
+            TtyNormal *n = &grid->vert_normals[v];
+            float len2 = n->x * n->x + n->y * n->y + n->z * n->z;
+            if (len2 > 1e-12f) {
+                float inv = 1.0f / (float)sqrt((double)len2);
+                n->x *= inv; n->y *= inv; n->z *= inv;
+            }
+        }
     }
 }
 

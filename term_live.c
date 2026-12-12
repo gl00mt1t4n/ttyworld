@@ -113,25 +113,26 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
     }
     TtyProjVert *vcache = malloc(max_vi * sizeof *vcache);
     unsigned *vstamp = calloc(max_vi, sizeof *vstamp);
+    TtyNormal *vnorms = malloc(max_vi * sizeof *vnorms);
     size_t out_cap = (size_t)MAX_CELLS * 64 + 4096;
     char *out_buf = malloc(out_cap);
 
     if (!glyphs || !depth || !fg || !bg || !sent_g || !sent_fg || !sent_bg ||
         !sub_d || !sub_f || !sub_c || !br || !bgc || !bb ||
-        !prev_g || !prev_d || !prev_fg || !prev_bg || !shadow_d || !chunks || !chunk_tris || !vcache || !vstamp || !out_buf) {
+        !prev_g || !prev_d || !prev_fg || !prev_bg || !shadow_d || !chunks || !chunk_tris || !vcache || !vstamp || !vnorms || !out_buf) {
         fprintf(stderr, "ttyworld --live: out of memory\n");
         free(glyphs); free(depth); free(fg); free(bg);
         free(sent_g); free(sent_fg); free(sent_bg);
         free(sub_d); free(sub_f); free(sub_c);
         free(br); free(bgc); free(bb);
         free(prev_g); free(prev_d); free(prev_fg); free(prev_bg);
-        free(shadow_d); free(chunks); free(chunk_tris); free(vcache); free(vstamp); free(out_buf);
+        free(shadow_d); free(chunks); free(chunk_tris); free(vcache); free(vstamp); free(vnorms); free(out_buf);
         return 1;
     }
     TtyChunkGrid chunk_grid = {
         .chunks = chunks, .chunk_cap = TTY_MAX_CHUNKS, .chunk_count = 0,
         .tri_indices = chunk_tris, .tri_cap = mesh.count,
-        .vert_cache = vcache, .vert_stamp = vstamp, .vert_cap = max_vi,
+        .vert_cache = vcache, .vert_stamp = vstamp, .vert_normals = vnorms, .vert_cap = max_vi,
     };
     tty_build_chunks(mesh, &chunk_grid);
     tty_threads_init(0);
@@ -224,6 +225,7 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
     int use_neural = 0;
     int taa_on = 1;
     int atmo_on = 1;
+    int gi_on = 1;
     int present_mode = TTY_PRESENT_PIXELS_2X; /* Exact parity with browser default */
     int shadow_dirty = 1;
     int sent_w = 0, sent_h = 0;
@@ -353,6 +355,7 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
                                     hist.prev_width = 0;
                                     sent_w = 0;
                                 } else if (ch == 'g') atmo_on = !atmo_on;
+                                else if (ch == 'o') gi_on = !gi_on;
                             }
                         }
                         i = j;
@@ -391,6 +394,7 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
                     sent_w = 0;
                 }
                 else if (c == 'g' || c == 'G') atmo_on = !atmo_on;
+                else if (c == 'o' || c == 'O') gi_on = !gi_on;
             }
         }
         if (stop_live) break;
@@ -561,6 +565,7 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
             .present_mode = present_mode,
             .chunks = &chunk_grid,
             .render_dist = rdist,
+            .lamp_glow = (float)sky.lamp_scale,
         };
         if (style_mode > 0) tty_style_weights_from_slider((float)(style_mode - 1), sopts.style_weights);
 
@@ -589,6 +594,10 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
                 .sky_clouds = (preset == 3 || weather_mode != 0) ? sky.clouds : 0.0f,
                 .fireflies = (preset == 3 || weather_mode != 0) ? sky.fireflies : 0.0f,
                 .lightning = sky.lightning,
+                .cam_yaw = (float)view.yaw,
+                .cam_pitch = (float)view.pitch,
+                .use_3d_sky = 1,
+                .enable_gi = gi_on,
             };
             TtyRGB *post_bg = (present_mode != TTY_PRESENT_PURE_ASCII) ? bg : NULL;
             tty_postprocess(frame, fg, post_bg, pbuf, &popts);
@@ -737,6 +746,6 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
     free(br); free(bgc); free(bb);
     free(prev_g); free(prev_d); free(prev_fg); free(prev_bg);
     tty_threads_shutdown();
-    free(shadow_d); free(chunks); free(chunk_tris); free(vcache); free(vstamp); free(out_buf);
+    free(shadow_d); free(chunks); free(chunk_tris); free(vcache); free(vstamp); free(vnorms); free(out_buf);
     return 0;
 }

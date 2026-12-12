@@ -43,6 +43,7 @@ static TtyChunk chunk_buf[2][TTY_MAX_CHUNKS];
 static unsigned chunk_tris[2][OBJ_ITEMS];
 static TtyProjVert vert_cache_buf[OBJ_ITEMS];
 static unsigned vert_stamp_buf[OBJ_ITEMS];
+static TtyNormal vert_norm_buf[OBJ_ITEMS];
 static TtyChunkGrid chunk_grids[2];
 static double model_extent[2] = {7.0, 7.0};
 static unsigned active;
@@ -104,6 +105,7 @@ EXPORT(load) size_t load(size_t bytes, int built_in) {
         .tri_cap = OBJ_ITEMS,
         .vert_cache = vert_cache_buf,
         .vert_stamp = vert_stamp_buf,
+        .vert_normals = vert_norm_buf,
         .vert_cap = OBJ_ITEMS,
         .frame_stamp = 0,
     };
@@ -160,7 +162,8 @@ EXPORT(render_shaped) void render_shaped(int cols, int rows, double aspect,
                                          int taa_enabled, int use_neural,
                                          double style_slider, double style_strength,
                                          int half_block, int present_mode,
-                                         int palette, int dither, int weather_mode) {
+                                         int palette, int dither, int weather_mode,
+                                         int enable_gi) {
     if (cols <= 0 || rows <= 0 || cols > out_cells / rows || !(aspect > 0)) return;
     if (cols * TTY_SUB_X > cells / (rows * TTY_SUB_Y)) return;
     TtyMesh mesh = current();
@@ -233,6 +236,7 @@ EXPORT(render_shaped) void render_shaped(int cols, int rows, double aspect,
         .present_mode = present_mode,
         .chunks = &chunk_grids[active],
         .render_dist = rdist,
+        .lamp_glow = (float)sky.lamp_scale,
     };
     if (has_preset && style_strength <= 0.0) {
         for (int k = 0; k < 4; ++k) opts.style_weights[k] = active_preset.style_weights[k];
@@ -254,6 +258,10 @@ EXPORT(render_shaped) void render_shaped(int cols, int rows, double aspect,
             popts.ssao_radius = ext * 0.08f > 0.25f ? (ext * 0.08f < 3.0f ? ext * 0.08f : 3.0f) : 0.25f;
             popts.dither = dither;
             popts.palette = palette;
+            popts.cam_yaw = (float)yaw;
+            popts.cam_pitch = (float)pitch;
+            popts.use_3d_sky = 1;
+            popts.enable_gi = enable_gi;
         } else {
             popts = (TtyPostOptions){
                 .enable_ssao = 1,
@@ -276,6 +284,10 @@ EXPORT(render_shaped) void render_shaped(int cols, int rows, double aspect,
                 .sky_clouds = (preset == 3 || weather_mode != 0) ? sky.clouds : 0.0f,
                 .fireflies = (preset == 3 || weather_mode != 0) ? sky.fireflies : 0.0f,
                 .lightning = sky.lightning,
+                .cam_yaw = (float)yaw,
+                .cam_pitch = (float)pitch,
+                .use_3d_sky = 1,
+                .enable_gi = enable_gi,
             };
         }
         TtyRGB *post_bg = (dual_color && present_mode != TTY_PRESENT_PURE_ASCII) ? out_bg : NULL;

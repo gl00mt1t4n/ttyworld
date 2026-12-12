@@ -166,15 +166,16 @@ int main(int argc, char **argv) {
         unsigned *dctris = malloc((mesh.count ? mesh.count : 1) * sizeof *dctris);
         TtyProjVert *dvcache = malloc(nv_cap * sizeof *dvcache);
         unsigned *dvstamp = calloc(nv_cap, sizeof *dvstamp);
-        if (!dg || !dd || !dfg || !dbg || !sd || !sf || !sc || !br || !bgc || !bb || !dctris || !dvcache || !dvstamp) {
+        TtyNormal *dvnorms = malloc(nv_cap * sizeof *dvnorms);
+        if (!dg || !dd || !dfg || !dbg || !sd || !sf || !sc || !br || !bgc || !bb || !dctris || !dvcache || !dvstamp || !dvnorms) {
             free(dg); free(dd); free(dfg); free(dbg); free(sd); free(sf); free(sc);
-            free(br); free(bgc); free(bb); free(dctris); free(dvcache); free(dvstamp); free(loaded);
+            free(br); free(bgc); free(bb); free(dctris); free(dvcache); free(dvstamp); free(dvnorms); free(loaded);
             return 1;
         }
         TtyChunkGrid dgrid = {
             .chunks = dchunks, .chunk_cap = TTY_MAX_CHUNKS, .chunk_count = 0,
             .tri_indices = dctris, .tri_cap = mesh.count,
-            .vert_cache = dvcache, .vert_stamp = dvstamp, .vert_cap = nv_cap,
+            .vert_cache = dvcache, .vert_stamp = dvstamp, .vert_normals = dvnorms, .vert_cap = nv_cap,
         };
         tty_build_chunks(mesh, &dgrid);
         tty_threads_init(0);
@@ -231,6 +232,7 @@ int main(int argc, char **argv) {
                 .present_mode = present_mode,
                 .chunks = &dgrid,
                 .render_dist = rdist_d,
+                .lamp_glow = sun_preset == 2 ? 1.0f : (sun_preset == 1 ? 0.55f : 0.0f),
             };
             tty_render_shaped(df, mesh, dv, dl, dl.direct > 0.0 ? &dsun : NULL,
                               (TtySubBuffer){sd, sf, sc}, dfg, dbg, &dopts);
@@ -246,6 +248,9 @@ int main(int argc, char **argv) {
                 .bloom_threshold = sun_preset == 2 ? 0.48f : 0.68f,
                 .bloom_intensity = sun_preset == 2 ? 0.80f : 0.45f,
                 .dither = 1, .palette = palette,
+                .cam_yaw = (float)dv.yaw, .cam_pitch = (float)dv.pitch,
+                .use_3d_sky = 1,
+                .enable_gi = 1,
             };
             tty_postprocess(df, dfg, present_mode != TTY_PRESENT_PURE_ASCII ? dbg : NULL,
                             (TtyPostBuffer){br, bgc, bb}, &dpopts);
@@ -256,7 +261,7 @@ int main(int argc, char **argv) {
         }
         free(dg); free(dd); free(dfg); free(dbg); free(sd); free(sf); free(sc);
         tty_threads_shutdown();
-        free(br); free(bgc); free(bb); free(dctris); free(dvcache); free(dvstamp); free(loaded);
+        free(br); free(bgc); free(bb); free(dctris); free(dvcache); free(dvstamp); free(dvnorms); free(loaded);
         return fflush(stdout) == EOF;
     }
     if (live) {
