@@ -225,6 +225,8 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
                     int p1 = 0, p2 = 0, ev = 1;
                     int has_p1 = 0;
                     while (j < n && kbuf[j] >= '0' && kbuf[j] <= '9') { p1 = p1 * 10 + (kbuf[j++] - '0'); has_p1 = 1; }
+                    /* Skip optional Kitty shifted/base-layout sub-parameters (:codepoint) */
+                    while (j < n && (kbuf[j] == ':' || (kbuf[j] >= '0' && kbuf[j] <= '9'))) ++j;
                     if (j < n && kbuf[j] == ';') {
                         ++j;
                         while (j < n && kbuf[j] >= '0' && kbuf[j] <= '9') p2 = p2 * 10 + (kbuf[j++] - '0');

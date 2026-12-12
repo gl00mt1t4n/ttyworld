@@ -1,4 +1,4 @@
-import {look, metricWalk, move, observatoryGround} from './walk.mjs';
+import {look, metricWalk, move, observatoryGround} from './walk.mjs?v=2';
 import {contours, observatoryFloor, samplesX, samplesY} from './contours.mjs';
 
 const view = document.querySelector('#view');
@@ -50,7 +50,7 @@ syncSurface();
 
 async function openRenderer() {
   const start = probe && now();
-  const response = await fetch(new URL('ttyworld.wasm', import.meta.url));
+  const response = await fetch(new URL('ttyworld.wasm?v=2', import.meta.url));
   if (!response.ok) throw new Error(`Renderer HTTP ${response.status}`);
   const bytes = await response.arrayBuffer();
   const fetched = probe && now();
@@ -355,20 +355,27 @@ try {
   });
   document.querySelector('#reset').addEventListener('click', resetView);
   window.addEventListener('keydown', event => {
-    if (event.key.toLowerCase() === 'h' && !event.ctrlKey && !event.altKey && !event.metaKey)
+    const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+    if (key === 'h' && !event.ctrlKey && !event.altKey && !event.metaKey) {
       hud.hidden = !hud.hidden;
+      return;
+    }
+    if (!commands.has(key) || event.ctrlKey || event.altKey || event.metaKey) return;
+    if (document.activeElement && document.activeElement !== document.body &&
+        document.activeElement !== view && document.activeElement !== canvas) {
+      document.activeElement.blur();
+    }
+    event.preventDefault();
+    if (!keys.size) currentTime = undefined;
+    keys.add(key);
+    redraw();
   });
+  window.addEventListener('keyup', event => {
+    const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+    keys.delete(key);
+  });
+  window.addEventListener('blur', () => keys.clear());
   for (const el of [view, canvas]) {
-    el.addEventListener('keydown', event => {
-      const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
-      if (!commands.has(key) || event.ctrlKey || event.altKey || event.metaKey) return;
-      event.preventDefault();
-      if (!keys.size) currentTime = undefined;
-      keys.add(key);
-      redraw();
-    });
-    el.addEventListener('keyup', event => keys.delete(event.key.length === 1 ? event.key.toLowerCase() : event.key));
-    el.addEventListener('blur', () => keys.clear());
     el.addEventListener('pointerdown', event => {
       if (pointer || event.button !== 0) return;
       el.focus();
