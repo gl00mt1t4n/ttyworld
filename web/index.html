@@ -3,39 +3,60 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>ttyworld / Taj Mahal</title>
+  <title>ttyworld · 3D ASCII World</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="viewer.css">
+  <link rel="stylesheet" href="viewer.css?v=2">
 </head>
 <body>
   <main>
     <pre id="view" tabindex="0" aria-label="ASCII view of a 3D model" aria-describedby="keys"></pre>
     <canvas id="canvas" tabindex="0" aria-label="Shaped FG/BG ASCII view of a 3D model" aria-describedby="keys" hidden></canvas>
+
+    <div class="telemetry" id="telemetry">
+      <span class="brand">ttyworld</span>
+      <span class="sep">·</span>
+      <span id="telText">Loading 3D world…</span>
+      <button id="toggleHud" type="button" title="Toggle Controls (H)">Controls (H)</button>
+      <button id="mouseLookBtn" type="button" title="Click-to-Look (C)">Mouse Look</button>
+    </div>
+
+    <div class="crosshair" id="crosshair" aria-hidden="true"></div>
+
+    <div class="keybar" id="keybar">
+      <b>WASD</b> Walk · <b>2×W</b> Sprint · <b>Space×3</b> Fly · <b>Drag / C</b> Look · <b>M</b> Map · <b>K</b> Shot · <b>H</b> Menu
+    </div>
+
     <aside class="hud" aria-label="ttyworld" hidden>
-    <h1>ttyworld</h1>
-    <section class="controls" aria-label="Viewer controls">
-      <label>Scene <select id="scene"><option value="purdue_hd" selected>Purdue Campus + Chauncey (355K)</option><option value="taj_mahal_hd">Taj Mahal HD</option><option value="sponza">Sponza Palace (262K)</option><option value="observatory_hd">Observatory HD</option><option value="local" disabled>Local OBJ</option></select></label>
-      <label>Mode <select id="mode"><option value="pixels2x" selected>2x Pixels</option><option value="hybrid2x">Hybrid 2x ASCII</option><option value="pure_ascii">Pure ASCII</option><option value="contours">Contours</option></select></label>
-      <label>Codec <select id="codec"><option value="0" selected>Analytical</option><option value="1">Neural int8</option></select></label>
-      <label>Density <select id="density"><option value="10" selected>Fine (10px)</option><option value="12">Medium (12px)</option><option value="14">Coarse (14px)</option></select></label>
-      <label>Time <select id="preset"><option value="3" selected>Live 120x</option><option value="0">Day</option><option value="1">Sunset</option><option value="2">Night</option></select></label>
-      <label>Weather <select id="weather"><option value="-1" selected>Auto (120x)</option><option value="0">Clear</option><option value="1">Cloudy</option><option value="2">Rain</option><option value="3">Storm</option><option value="4">Snow</option></select></label>
-      <label>Palette <select id="palette"><option value="0" selected>Full Color</option><option value="1">Golden Sandstone</option><option value="2">Moonlit Indigo</option><option value="3">Amber CRT</option><option value="4">Blueprint</option><option value="5">PICO-8</option></select></label>
-      <label>Dither <input id="dither" type="checkbox" checked></label>
-      <label>Vibe <select id="vibe"><option value="" selected>Manual</option><option value="taj_golden_hour">Taj Golden Hour</option><option value="tokyo_rain">Rainy Tokyo Alley</option><option value="purdue_autumn">Purdue Autumn</option></select></label>
-      <label>Style <input id="style" type="range" min="0" max="3" step="0.05" value="0"></label>
-      <label>Style Mix <input id="styleMix" type="range" min="0" max="1" step="0.05" value="0"></label>
-      <label>Atmosphere <input id="atmo" type="checkbox" checked></label>
-      <label>Neural GI <input id="neuralGi" type="checkbox" checked></label>
-      <label>Anchor <input id="anchor" type="checkbox" checked></label>
-      <label>TAA <input id="taa" type="checkbox" checked></label>
-      <label>Open local OBJ <input id="file" type="file" accept=".obj"></label>
-      <button id="reset" type="button">Reset view</button>
-    </section>
-    <p id="keys">Focus the view. Walk with WASD. Look with arrows or drag.</p>
-    <p id="status" role="status">Starting C renderer…</p>
+      <div class="hud-head">
+        <h1>ttyworld · Native C17 + WASM 3D ASCII Engine</h1>
+        <button id="closeHud" type="button">Hide (H)</button>
+      </div>
+      <section class="controls" aria-label="Viewer controls">
+        <label>Scene <select id="scene"><option value="purdue_hd" selected>Purdue Campus + Chauncey (359K)</option><option value="taj_mahal_hd">Taj Mahal HD</option><option value="sponza">Sponza Palace (262K)</option><option value="observatory_hd">Observatory HD</option><option value="local" disabled>Local OBJ</option></select></label>
+        <label>Jump <select id="teleport"><option value="">Landmarks…</option><option value="bell">Bell Tower</option><option value="fountain">Engineering Fountain</option><option value="loeb">Loeb Fountain</option><option value="chauncey">Chauncey Village</option><option value="mackey">Mackey Arena</option><option value="aerial">Aerial Overview</option></select></label>
+        <label>Mode <select id="mode"><option value="hybrid2x" selected>Hybrid 2x ASCII</option><option value="pixels2x">2x Pixels</option><option value="pure_ascii">Pure ASCII</option><option value="contours">Contours</option></select></label>
+        <label>Codec <select id="codec"><option value="0" selected>Analytical</option><option value="1">Neural int8 (PyTorch)</option></select></label>
+        <label>Density <select id="density"><option value="10" selected>Fine (10px)</option><option value="12">Medium (12px)</option><option value="14">Coarse (14px)</option></select></label>
+        <label>Time <select id="preset"><option value="3" selected>Live 120x</option><option value="0">Day</option><option value="1">Sunset</option><option value="2">Night</option></select></label>
+        <label>Weather <select id="weather"><option value="-1" selected>Auto (120x)</option><option value="0">Clear</option><option value="1">Cloudy</option><option value="2">Rain</option><option value="3">Storm</option><option value="4">Snow</option></select></label>
+        <label>Palette <select id="palette"><option value="0" selected>Full Color</option><option value="1">Golden Sandstone</option><option value="2">Moonlit Indigo</option><option value="3">Amber CRT</option><option value="4">Blueprint</option><option value="5">PICO-8</option></select></label>
+        <label>Dither <input id="dither" type="checkbox" checked></label>
+        <label>Vibe <select id="vibe"><option value="" selected>Manual</option><option value="taj_golden_hour">Taj Golden Hour</option><option value="tokyo_rain">Rainy Tokyo Alley</option><option value="purdue_autumn">Purdue Autumn</option></select></label>
+        <label>Style <input id="style" type="range" min="0" max="3" step="0.05" value="0"></label>
+        <label>Style Mix <input id="styleMix" type="range" min="0" max="1" step="0.05" value="0"></label>
+        <label>Atmosphere <input id="atmo" type="checkbox" checked></label>
+        <label>Neural GI <input id="neuralGi" type="checkbox" checked></label>
+        <label>Anchor <input id="anchor" type="checkbox" checked></label>
+        <label>TAA <input id="taa" type="checkbox" checked></label>
+        <label>Open OBJ <input id="file" type="file" accept=".obj"></label>
+        <button id="shotBtn" type="button" title="Save PNG (K)">Screenshot (K)</button>
+        <button id="copyAsciiBtn" type="button" title="Copy ASCII (Shift+K)">Copy ASCII</button>
+        <button id="reset" type="button">Reset</button>
+      </section>
+      <p id="keys">Walk: WASD · Sprint: double-W · Jump/Fly: Space (3× to fly, Shift to land) · Look: Drag, Arrows, or C (Pointer Lock) · Map: M</p>
+      <p id="status" role="status">Starting C renderer…</p>
     </aside>
   </main>
-  <script type="module" src="viewer.js?v=21"></script>
+  <script type="module" src="viewer.js?v=22"></script>
 </body>
 </html>

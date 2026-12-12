@@ -578,6 +578,14 @@ def add_tree(mb: MeshBuilder, x: float, z: float, seed: int) -> None:
     mb.add_cylinder(fmat, x, h * 0.74, z, r * 0.72, 0.12, h, segs=5, cap_top=False)
 
 
+def add_streetlamp(mb: MeshBuilder, x: float, z: float) -> None:
+    """Purdue cast-iron campus lamp post with warm glowing globe (tagged _lod_)."""
+    iron = "stone_rgb_2a2c32_lod_"
+    globe = "glass_rgb_ffdc84_lod_"
+    mb.add_cylinder(iron, x, 0.0, z, 0.14, 0.08, 3.6, segs=4, cap_top=False)
+    mb.add_box(globe, x - 0.24, 3.55, z - 0.24, x + 0.24, 4.15, z + 0.24)
+
+
 def main() -> int:
     if not OSM_PATH.exists():
         print(f"Missing {OSM_PATH}", file=sys.stderr)
@@ -688,14 +696,18 @@ def main() -> int:
         nl = name.lower()
 
         if "bell tower" in nl:
+            print(f"Landmark Bell Tower: ({cx:.1f}, {cz:.1f})")
             build_bell_tower(mb, cx, cz)
             b_count += 1
             continue
         if "mackey arena" in nl:
             rad = max(math.hypot(p[0] - cx, p[1] - cz) for p in ring)
+            print(f"Landmark Mackey Arena: ({cx:.1f}, {cz:.1f}), r={rad:.1f}")
             build_mackey_arena(mb, cx, cz, rad)
             b_count += 1
             continue
+        if "memorial union" in nl and "garage" not in nl:
+            print(f"Landmark Purdue Memorial Union: ({cx:.1f}, {cz:.1f})")
 
         h, levels = parse_height(tags, tags.get("building", "yes"), name)
         style = choose_building_style(tags, name, cx, h)
@@ -718,8 +730,37 @@ def main() -> int:
                 continue
             cx = sum(p[0] for p in pts) / len(pts)
             cz = sum(p[1] for p in pts) / len(pts)
+        if "engineering" in name or "loeb" in name:
+            print(f"Landmark Fountain ({tags.get('name', 'Fountain')}): ({cx:.1f}, {cz:.1f})")
         build_fountain(mb, cx, cz, major=("engineering" in name))
         f_count += 1
+
+    # 5b. Glowing Campus Streetlamps along Memorial Mall, Engineering Mall & Chauncey Hill
+    lamp_cells: set[tuple[int, int]] = set()
+    lamp_count = 0
+    for e in els:
+        if e["type"] != "way":
+            continue
+        hw = e.get("tags", {}).get("highway", "")
+        if hw not in ("footway", "pedestrian", "primary", "secondary"):
+            continue
+        nids = e.get("nodes", [])
+        for nid in nids[::4]:
+            if nid not in nodes:
+                continue
+            lx, lz = latlon_to_xz(*nodes[nid], lat0, lon0)
+            if abs(lx) > 480.0 or abs(lz) > 380.0:
+                continue
+            cell = (int(lx // 28.0), int(lz // 28.0))
+            if cell in lamp_cells:
+                continue
+            lamp_cells.add(cell)
+            add_streetlamp(mb, lx + 1.8, lz + 1.8)
+            lamp_count += 1
+            if lamp_count >= 160:
+                break
+        if lamp_count >= 160:
+            break
 
     # 6. Real OSM Campus Trees (deduplicated slightly where overlapping < 2.5m)
     tree_cells: set[tuple[int, int]] = set()
@@ -736,7 +777,7 @@ def main() -> int:
 
     nv, nt = mb.write_obj(OUT_PATH)
     size_mb = OUT_PATH.stat().st_size / (1024 * 1024)
-    print(f"Built {OUT_PATH}: {b_count} buildings, {f_count} fountains, {t_count} trees")
+    print(f"Built {OUT_PATH}: {b_count} buildings, {f_count} fountains, {lamp_count} lamps, {t_count} trees")
     print(f"Geometry: {nv:,} vertices, {nt:,} triangles ({size_mb:.2f} MiB)")
     return 0
 

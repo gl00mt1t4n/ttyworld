@@ -249,6 +249,8 @@ int main(int argc, char **argv) {
                 .bloom_intensity = sun_preset == 2 ? 0.80f : 0.45f,
                 .dither = 1, .palette = palette,
                 .cam_yaw = (float)dv.yaw, .cam_pitch = (float)dv.pitch,
+                .cam_x = (float)dv.target.x, .cam_y = (float)dv.target.y, .cam_z = (float)dv.target.z,
+                .sun_x = (float)dsun.sun.x, .sun_y = (float)dsun.sun.y, .sun_z = (float)dsun.sun.z,
                 .use_3d_sky = 1,
                 .enable_gi = 1,
             };

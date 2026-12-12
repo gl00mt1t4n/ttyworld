@@ -27,10 +27,29 @@ const atmoCheck = document.querySelector('#atmo');
 const giCheck = document.querySelector('#neuralGi');
 const anchorCheck = document.querySelector('#anchor');
 const taaCheck = document.querySelector('#taa');
+const teleportSelect = document.querySelector('#teleport');
+const telText = document.querySelector('#telText');
+const toggleHudBtn = document.querySelector('#toggleHud');
+const closeHudBtn = document.querySelector('#closeHud');
+const mouseLookBtn = document.querySelector('#mouseLookBtn');
+const shotBtn = document.querySelector('#shotBtn');
+const copyAsciiBtn = document.querySelector('#copyAsciiBtn');
+const crosshair = document.querySelector('#crosshair');
+const keybar = document.querySelector('#keybar');
 const file = document.querySelector('#file');
 const status = document.querySelector('#status');
 const keysHelp = document.querySelector('#keys');
 const lineHeight = 16;
+
+const PURDUE_LANDMARKS = [
+  { id: 'bell',     pin: 'B', name: 'Bell Tower',           x: 0.0,    z: -0.8,   tx: 0.0,    ty: 1.75, tz: -42.0,  yaw: 0.0,   pitch: 0.16, fly: false },
+  { id: 'fountain', pin: 'F', name: 'Engineering Fountain', x: 23.8,   z: 151.2,  tx: 23.8,   ty: 1.75, tz: 128.0,  yaw: 0.0,   pitch: 0.08, fly: false },
+  { id: 'loeb',     pin: 'L', name: 'Loeb Fountain',        x: -150.0, z: -253.4, tx: -150.0, ty: 1.75, tz: -276.0, yaw: 0.0,   pitch: 0.08, fly: false },
+  { id: 'chauncey', pin: 'C', name: 'Chauncey Village',     x: 340.0,  z: -180.0, tx: 315.0,  ty: 2.2,  tz: -180.0, yaw: -1.57, pitch: 0.06, fly: false },
+  { id: 'mackey',   pin: 'M', name: 'Mackey Arena',         x: -174.2, z: 671.8,  tx: -174.2, ty: 3.0,  tz: 585.0,  yaw: 0.0,   pitch: 0.14, fly: false },
+  { id: 'aerial',   pin: '',  name: 'Aerial Campus',        x: 0.0,    z: 0.0,    tx: 0.0,    ty: 95.0, tz: -180.0, yaw: 0.0,   pitch: -0.38, fly: true },
+];
+let fpsSmooth = 60, lastFpsTime = performance.now(), lastTelUpdate = 0, lastCols = 0, lastRows = 0;
 let shapedCellPx = Number(densitySelect?.value) || 10;
 let timePreset = presetSelect ? Number(presetSelect.value) : 3;
 let weatherMode = weatherSelect ? Number(weatherSelect.value) : -1;
@@ -47,7 +66,7 @@ let floor;
 
 const probe = globalThis.ttyworldProbe;
 const now = () => performance.now();
-let renderMode = probe ? 'contours' : (new URLSearchParams(location.search).get('mode') || 'pixels2x');
+let renderMode = probe ? 'contours' : (new URLSearchParams(location.search).get('mode') || 'hybrid2x');
 modeSelect.value = renderMode;
 function isCanvasMode(m) { return m !== 'contours'; }
 function presentCodeFor(m) {
@@ -64,7 +83,7 @@ syncSurface();
 
 async function openRenderer() {
   const start = probe && now();
-  const response = await fetch(new URL('ttyworld.wasm?v=16', import.meta.url));
+  const response = await fetch(new URL('ttyworld.wasm?v=17', import.meta.url));
   if (!response.ok) throw new Error(`Renderer HTTP ${response.status}`);
   const bytes = await response.arrayBuffer();
   const fetched = probe && now();
@@ -149,6 +168,25 @@ function drawMinimap(width) {
   ctx.textAlign = 'center';
   ctx.textBaseline = 'top';
   ctx.fillText('N', x0 + S * 0.5, y0 + 4);
+
+  /* Landmark pins on Purdue minimap */
+  if (selected === 'purdue_hd') {
+    ctx.font = '700 9px monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (const lm of PURDUE_LANDMARKS) {
+      if (!lm.pin) continue;
+      const lx = x0 + ((lm.x - (cx - half)) / (2 * half)) * S;
+      const ly = y0 + S - ((lm.z - (cz - half)) / (2 * half)) * S;
+      if (lx < x0 + 6 || lx > x0 + S - 6 || ly < y0 + 14 || ly > y0 + S - 24) continue;
+      ctx.fillStyle = 'rgba(255, 212, 121, 0.92)';
+      ctx.beginPath();
+      ctx.arc(lx, ly, 5.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#0a0e16';
+      ctx.fillText(lm.pin, lx, ly + 0.5);
+    }
+  }
 
   /* Player dot + live heading cone */
   const { cx, cz, half } = mapBounds;
@@ -304,7 +342,8 @@ function draw(time) {
     currentTime = time;
   } else currentTime = undefined;
   const surface = isCanvasMode(renderMode) ? canvas : view;
-  const width = surface.clientWidth, height = surface.clientHeight;
+  const width = surface.clientWidth || window.innerWidth;
+  const height = surface.clientHeight || window.innerHeight;
   if (!width || !height) return;
   const fontFamily = getComputedStyle(view).fontFamily;
   measure.font = `${lineHeight}px ${fontFamily}`;
@@ -323,6 +362,7 @@ function draw(time) {
     const cols = Math.max(1, Math.floor(width / cellW));
     const rows = Math.max(1, Math.floor(height / cellH));
     if (cols * rows > outLimit) return;
+    lastCols = cols; lastRows = rows;
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     const pw = Math.round(width * dpr), ph = Math.round(height * dpr);
     if (canvas.width !== pw || canvas.height !== ph) {
@@ -414,6 +454,32 @@ function draw(time) {
       }
     }
     drawMinimap(width);
+    const tNowFps = performance.now();
+    const dtMs = tNowFps - lastFpsTime;
+    if (dtMs > 0 && dtMs < 500) fpsSmooth = fpsSmooth * 0.88 + (1000 / dtMs) * 0.12;
+    lastFpsTime = tNowFps;
+    if (telText && tNowFps - lastTelUpdate > 180) {
+      lastTelUpdate = tNowFps;
+      const wNames = ['Clear', 'Cloudy', 'Rain', 'Storm', 'Snow'];
+      const h24 = wasm.sim_hour();
+      const hh = Math.floor(h24), mm = Math.floor((h24 - hh) * 60);
+      const ampm = hh >= 12 ? 'PM' : 'AM';
+      const h12 = (hh % 12) || 12;
+      const clk = `${String(h12).padStart(2, '0')}:${String(mm).padStart(2, '0')} ${ampm}`;
+      const wTag = wNames[wasm.sim_weather()] || 'Clear';
+      let lmStr = '';
+      if (selected === 'purdue_hd') {
+        let best = PURDUE_LANDMARKS[0], bestD = Infinity;
+        for (const lm of PURDUE_LANDMARKS) {
+          if (!lm.pin) continue;
+          const d = Math.hypot(camera.x - lm.x, camera.z - lm.z);
+          if (d < bestD) { bestD = d; best = lm; }
+        }
+        lmStr = ` · ${best.name} ${Math.round(bestD)}m`;
+      }
+      const modeTag = flying ? 'FLY' : (sprinting ? 'RUN' : 'WALK');
+      telText.textContent = `${clk} ${wTag}${lmStr} · ${modeTag} · ${Math.round(fpsSmooth)} fps`;
+    }
     const liveAnim = !probe && (timePreset === 3 || weatherMode !== 0);
     if (keys.size || !onGround || Math.hypot(velX, velZ) > 0.02 || liveAnim) redraw();
     return;
@@ -581,10 +647,92 @@ try {
     file.value = '';
   });
   document.querySelector('#reset').addEventListener('click', resetView);
+  const toggleHudFn = () => { hud.hidden = !hud.hidden; };
+  toggleHudBtn?.addEventListener('click', toggleHudFn);
+  closeHudBtn?.addEventListener('click', toggleHudFn);
+
+  function teleportTo(id) {
+    const lm = PURDUE_LANDMARKS.find(l => l.id === id);
+    if (!lm || !camera) return;
+    if (selected !== 'purdue_hd') return;
+    camera.x = lm.tx; camera.y = lm.ty; camera.z = lm.tz;
+    camera.yaw = lm.yaw; camera.pitch = lm.pitch;
+    velX = 0; velY = 0; velZ = 0;
+    flying = lm.fly;
+    onGround = !lm.fly;
+    jumpsUsed = lm.fly ? 3 : 0;
+    status.textContent = `Teleported to ${lm.name}`;
+    redraw();
+  }
+  teleportSelect?.addEventListener('change', () => {
+    if (teleportSelect.value) {
+      teleportTo(teleportSelect.value);
+      teleportSelect.value = '';
+    }
+  });
+
+  function saveScreenshot() {
+    if (!isCanvasMode(renderMode)) return;
+    const a = document.createElement('a');
+    a.download = `ttyworld_${selected}_${Date.now()}.png`;
+    a.href = canvas.toDataURL('image/png');
+    a.click();
+    status.textContent = 'Saved PNG screenshot';
+  }
+  async function copyAsciiArt() {
+    if (!wasm || !lastCols || !lastRows) return;
+    const glyphs = new Uint8Array(wasm.memory.buffer, wasm.glyphs_ptr(), lastCols * lastRows);
+    const lines = [];
+    for (let r = 0; r < lastRows; r++) {
+      let s = '';
+      for (let c = 0; c < lastCols; c++) {
+        const g = glyphs[r * lastCols + c];
+        s += g === 1 ? '▀' : (g === 2 ? '▄' : String.fromCharCode(g));
+      }
+      lines.push(s);
+    }
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      status.textContent = `Copied ${lastCols}x${lastRows} ASCII art to clipboard`;
+    } catch {
+      status.textContent = 'Clipboard permission denied';
+    }
+  }
+  shotBtn?.addEventListener('click', saveScreenshot);
+  copyAsciiBtn?.addEventListener('click', copyAsciiArt);
+
+  function toggleMouseLook() {
+    if (document.pointerLockElement) {
+      document.exitPointerLock?.();
+    } else {
+      (isCanvasMode(renderMode) ? canvas : view).requestPointerLock?.();
+    }
+  }
+  mouseLookBtn?.addEventListener('click', toggleMouseLook);
+  document.addEventListener('pointerlockchange', () => {
+    const locked = Boolean(document.pointerLockElement);
+    crosshair?.classList.toggle('active', locked);
+    if (mouseLookBtn) mouseLookBtn.textContent = locked ? 'Unlock (Esc)' : 'Mouse Look';
+  });
+  document.addEventListener('mousemove', event => {
+    if (!camera || !document.pointerLockElement) return;
+    look(camera, -event.movementX * 0.0028, -event.movementY * 0.0028);
+    redraw();
+  });
+
   window.addEventListener('keydown', event => {
     const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
     if (key === 'h' && !event.ctrlKey && !event.altKey && !event.metaKey) {
-      hud.hidden = !hud.hidden;
+      toggleHudFn();
+      return;
+    }
+    if (key === 'c' && !event.ctrlKey && !event.altKey && !event.metaKey) {
+      toggleMouseLook();
+      return;
+    }
+    if (key === 'k' && !event.ctrlKey && !event.altKey && !event.metaKey) {
+      if (event.shiftKey) copyAsciiArt();
+      else saveScreenshot();
       return;
     }
     if (key === 'm' && !event.ctrlKey && !event.altKey && !event.metaKey) {
@@ -601,6 +749,9 @@ try {
         redraw();
       }
       return;
+    }
+    if (keybar && !keybar.classList.contains('faded') && commands.has(key)) {
+      keybar.classList.add('faded');
     }
     if (!commands.has(key) || event.ctrlKey || event.altKey || event.metaKey) return;
     if (document.activeElement && document.activeElement !== document.body &&
@@ -669,4 +820,5 @@ try {
 } catch (error) {
   if (probe) probe.failure = error.message;
   status.textContent = error.message;
+  if (telText) telText.textContent = `Error: ${error.message}`;
 }

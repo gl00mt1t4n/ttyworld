@@ -107,6 +107,7 @@ typedef struct {
     struct TtyChunkGrid *chunks; /* Optional prebuilt 3D spatial chunk grid (PR-13). */
     float render_dist; /* Optional Minecraft-style chunk render distance in meters (0 = unlimited). */
     float lamp_glow;   /* [0, 1] dusk/night glow for parallax glass interiors. */
+    int weather;       /* TtyWeather for wet-surface sheen & snow dusting. */
 } TtyShapeOptions;
 
 /* Deterministic triplanar world-space hash with distance-based power-of-2 LOD. */
@@ -196,6 +197,8 @@ typedef struct {
     float lightning;       /* Storm flash [0, 1]. */
     float cam_yaw;         /* Camera yaw (rad) for true 3D sky dome & weather anchoring. */
     float cam_pitch;       /* Camera pitch (rad) for true 3D sky dome & horizon. */
+    float cam_x, cam_y, cam_z; /* World-space camera pos for 3D volumetric weather parallax. */
+    float sun_x, sun_y, sun_z; /* Unit sun direction for 3D sky dome sun disc & Mie halo. */
     int use_3d_sky;        /* 1: project sky/clouds/moon/rain/snow in 3D world space. */
     int enable_gi;         /* 1: real-time Neural Global Illumination bounce lighting (PR-15). */
 } TtyPostOptions;

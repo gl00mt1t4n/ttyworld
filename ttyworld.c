@@ -27,6 +27,7 @@ typedef struct {
     TtyRGB albedo;
     unsigned char material;
     float lamp_glow;
+    int weather;
     int has_smooth;
     TtyVertex va, vb, vc;
     TtyVertex na, nb, nc;
@@ -149,6 +150,90 @@ static char shade(TtyFrame f, const Shading *s, int x, int y, double depth, size
             double ar = s->albedo.r * (1.0 / 255.0);
             double ag = s->albedo.g * (1.0 / 255.0);
             double ab = s->albedo.b * (1.0 / 255.0);
+
+            /* World-Space Procedural Micro-Texturing (zero extra triangles, distance-faded). */
+            double dist_w = 1.0 / depth;
+            if (dist_w < 68.0 && s->material != TTY_MAT_GLASS && s->material != TTY_MAT_WATER) {
+                double tf = 1.0 - dist_w * (1.0 / 68.0);
+                double ny_a = fabs(n_use.y);
+                if (ny_a < 0.45) {
+                    /* Vertical walls: running-bond brick courses or cut limestone ashlar seams. */
+                    double u_w = (fabs(n_use.x) > fabs(n_use.z)) ? p.z : p.x;
+                    if (ar > ab + 0.12 && ar > 0.35) {
+                        double by = p.y * 4.2;
+                        int row_b = (int)floor(by);
+                        double bx = u_w * 2.1 + (row_b & 1 ? 0.5 : 0.0);
+                        int col_b = (int)floor(bx);
+                        double fy = by - (double)row_b;
+                        double fx = bx - (double)col_b;
+                        if (fy < 0.12 || fx < 0.08) {
+                            /* Subtle mortar line */
+                            double m = 1.0 - 0.14 * tf;
+                            ar *= m; ag *= m; ab *= m;
+                        } else {
+                            unsigned bh = (unsigned)col_b * 374761393u + (unsigned)row_b * 668265263u;
+                            bh = (bh ^ (bh >> 13)) * 1274126177u;
+                            double bv = 1.0 + (((double)(bh & 31u) * (1.0 / 31.0)) - 0.5) * 0.14 * tf;
+                            ar *= bv; ag *= bv; ab *= bv;
+                        }
+                    } else {
+                        double sy = p.y * 1.4;
+                        double sx = u_w * 0.8;
+                        int rs = (int)floor(sy), cs = (int)floor(sx);
+                        double fy = sy - (double)rs, fx = sx - (double)cs;
+                        if (fy < 0.06 || fx < 0.05) {
+                            double m = 1.0 - 0.10 * tf;
+                            ar *= m; ag *= m; ab *= m;
+                        } else {
+                            unsigned sh = (unsigned)cs * 374761393u + (unsigned)rs * 668265263u;
+                            sh = (sh ^ (sh >> 13)) * 1274126177u;
+                            double sv = 1.0 + (((double)(sh & 15u) * (1.0 / 15.0)) - 0.5) * 0.08 * tf;
+                            ar *= sv; ag *= sv; ab *= sv;
+                        }
+                    }
+                } else if (s->material == TTY_MAT_FOLIAGE) {
+                    /* Organic dappled foliage canopy clusters */
+                    int fx = (int)floor(p.x * 1.8), fy = (int)floor(p.y * 1.8), fz = (int)floor(p.z * 1.8);
+                    unsigned fh = (unsigned)fx * 374761393u + (unsigned)fy * 668265263u + (unsigned)fz * 2246822519u;
+                    fh = (fh ^ (fh >> 13)) * 1274126177u;
+                    double fv = 1.0 + (((double)(fh & 31u) * (1.0 / 31.0)) - 0.5) * 0.22 * tf;
+                    ar *= fv; ag *= fv; ab *= fv;
+                } else if (ag > ar + 0.06 && ag > ab + 0.06) {
+                    /* Mowed campus lawn stripes + subtle organic turf variation */
+                    double stripe = ((int)floor(p.x * 0.28) & 1) ? 0.045 : -0.045;
+                    int gx = (int)floor(p.x * 1.6), gz = (int)floor(p.z * 1.6);
+                    unsigned gh = (unsigned)gx * 374761393u + (unsigned)gz * 668265263u;
+                    gh = (gh ^ (gh >> 13)) * 1274126177u;
+                    double gv = 1.0 + (stripe + (((double)(gh & 15u) * (1.0 / 15.0)) - 0.5) * 0.10) * tf;
+                    ar *= gv; ag *= gv; ab *= gv;
+                } else {
+                    /* Roads & concrete plazas: aggregate grain + subtle expansion joints */
+                    int rxi = (int)floor(p.x * 0.5), rzi = (int)floor(p.z * 0.5);
+                    double fx = p.x * 0.5 - (double)rxi, fz = p.z * 0.5 - (double)rzi;
+                    if (fx < 0.04 || fz < 0.04) {
+                        double m = 1.0 - 0.09 * tf;
+                        ar *= m; ag *= m; ab *= m;
+                    } else {
+                        unsigned rh = (unsigned)(int)floor(p.x * 2.5) * 374761393u + (unsigned)(int)floor(p.z * 2.5) * 668265263u;
+                        rh = (rh ^ (rh >> 13)) * 1274126177u;
+                        double rv = 1.0 + (((double)(rh & 15u) * (1.0 / 15.0)) - 0.5) * 0.07 * tf;
+                        ar *= rv; ag *= rv; ab *= rv;
+                    }
+                }
+            }
+            /* Weather surface response: wet rain darkening + snow dusting on roofs/ground. */
+            if (s->weather == TTY_WEATHER_SNOW && n_use.y > 0.62 && s->material != TTY_MAT_WATER) {
+                double dust = (n_use.y - 0.62) * 1.85;
+                if (dust > 0.72) dust = 0.72;
+                ar = ar + (0.93 - ar) * dust;
+                ag = ag + (0.95 - ag) * dust;
+                ab = ab + (0.99 - ab) * dust;
+            } else if ((s->weather == TTY_WEATHER_RAIN || s->weather == TTY_WEATHER_STORM) &&
+                       n_use.y > 0.70 && s->material != TTY_MAT_WATER) {
+                /* Wet asphalt/sidewalk sheen */
+                ar *= 0.80; ag *= 0.82; ab *= 0.88;
+            }
+
             double sun_l = 0.28 + base * 1.15;
             double lr = ar * (sun_l + lamp) + er * ar;
             double lg = ag * (sun_l + 0.65 * lamp) + eg * ag;
@@ -967,6 +1052,20 @@ static inline float abs_f(float x) {
     return x < 0.0f ? -x : x;
 }
 
+/* Zero-FFI fast sine/cosine for per-pixel clouds, water, stars, snow (0.001 max error). */
+static inline float fast_sin_f(float x) {
+    const float inv_tau = 0.15915494f;
+    float t = x * inv_tau;
+    t = t - (float)(int)floor((double)t);
+    t = t * 2.0f - 1.0f; /* [-1, 1] */
+    float y = -4.0f * t * (1.0f - abs_f(t));
+    return 0.225f * (y * abs_f(y) - y) + y;
+}
+
+static inline float fast_cos_f(float x) {
+    return fast_sin_f(x + 1.5707963f);
+}
+
 static const char *const k_style_ramps[4] = {
     " .'`:-=+|<>/\\+#",
     " `.',:;~-=+*oO#%@",
@@ -1689,7 +1788,8 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
         draw_chunks(sub_frame, mesh, opts ? opts->chunks : NULL, cam, NULL, opts ? opts->render_dist : 0.0f);
         lights.sun = shadow ? shadow->sun : unit(lights.sun);
         Shading s = {.camera = cam, .lights = lights, .shadow = shadow, .rgb = sbuf.rgb,
-                     .lamp_glow = opts ? opts->lamp_glow : 0.0f};
+                     .lamp_glow = opts ? opts->lamp_glow : 0.0f,
+                     .weather = opts ? opts->weather : 0};
         TtyVertex t0 = cam.target;
         TtyVertex eye = {
             t0.x + cam.sy * cam.cp * cam.distance,
@@ -1777,13 +1877,13 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
                             };
                         }
                         if (m0 == TTY_MAT_WATER && use_sky) {
-                            float w1 = (float)sin((double)(cx * 0.55f + cy * 1.15f + opts->time_phase * 3.1f));
-                            float w2 = (float)cos((double)(cx * 0.90f - cy * 0.70f - opts->time_phase * 2.2f));
+                            float w1 = fast_sin_f(cx * 0.55f + cy * 1.15f + opts->time_phase * 3.1f);
+                            float w2 = fast_cos_f(cx * 0.90f - cy * 0.70f - opts->time_phase * 2.2f);
                             float wave = 0.16f + 0.10f * (w1 * 0.65f + w2 * 0.35f);
                             ct = lerp_rgb(ct, opts->sky_horizon, clamp01(wave));
                             if (w1 * w2 > 0.72f) ct = lerp_rgb(ct, (TtyRGB){225, 244, 255}, 0.35f);
                         } else if (m0 == TTY_MAT_FOLIAGE && opts->time_phase > 0.0f) {
-                            float rustle = 0.94f + 0.09f * (float)sin((double)(cx * 0.8f + cy * 0.6f + opts->time_phase * 3.4f));
+                            float rustle = 0.94f + 0.09f * fast_sin_f(cx * 0.8f + cy * 0.6f + opts->time_phase * 3.4f);
                             ct = scale_rgb(ct, rustle);
                         }
                     }
@@ -1800,13 +1900,13 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
                             };
                         }
                         if (m1 == TTY_MAT_WATER && use_sky) {
-                            float w1 = (float)sin((double)(cx * 0.55f + (cy + 0.5f) * 1.15f + opts->time_phase * 3.1f));
-                            float w2 = (float)cos((double)(cx * 0.90f - (cy + 0.5f) * 0.70f - opts->time_phase * 2.2f));
+                            float w1 = fast_sin_f(cx * 0.55f + (cy + 0.5f) * 1.15f + opts->time_phase * 3.1f);
+                            float w2 = fast_cos_f(cx * 0.90f - (cy + 0.5f) * 0.70f - opts->time_phase * 2.2f);
                             float wave = 0.16f + 0.10f * (w1 * 0.65f + w2 * 0.35f);
                             cb = lerp_rgb(cb, opts->sky_horizon, clamp01(wave));
                             if (w1 * w2 > 0.72f) cb = lerp_rgb(cb, (TtyRGB){225, 244, 255}, 0.35f);
                         } else if (m1 == TTY_MAT_FOLIAGE && opts->time_phase > 0.0f) {
-                            float rustle = 0.94f + 0.09f * (float)sin((double)(cx * 0.8f + (cy + 0.5f) * 0.6f + opts->time_phase * 3.4f));
+                            float rustle = 0.94f + 0.09f * fast_sin_f(cx * 0.8f + (cy + 0.5f) * 0.6f + opts->time_phase * 3.4f);
                             cb = scale_rgb(cb, rustle);
                         }
                     }
@@ -1829,7 +1929,7 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
                 int dg_i = (int)ct.g - (int)cb.g; if (dg_i < 0) dg_i = -dg_i;
                 int db_i = (int)ct.b - (int)cb.b; if (db_i < 0) db_i = -db_i;
                 int cdiff = dr_i + dg_i + db_i;
-                int cdiff_thresh = 40 + (int)(far_t * 85.0f);
+                int cdiff_thresh = 54 + (int)(far_t * 92.0f);
                 if (sil_split || depth_split || cdiff > cdiff_thresh) {
                     if (frame.glyphs) frame.glyphs[idx] = TTY_GLYPH_HALF_TOP;
                     if (fg_rgb) fg_rgb[idx] = ct;
@@ -1842,10 +1942,12 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
                 float mb = ((float)ct.b + (float)cb.b) * (0.5f / 255.0f);
                 float ml = 0.299f * mr + 0.587f * mg + 0.114f * mb;
                 char g_out;
-                float bg_scale = 0.85f;
+                /* Crisp, unmistakable ASCII charm: strong legible glyph contrast up close,
+                   calmly softening in the far distance so horizons stay clean. */
+                float bg_scale = 0.68f;
                 unsigned mat = (ft < mesh.count) ? (mesh.triangles[ft].material & TTY_MAT_MASK) : TTY_MAT_DEFAULT;
 
-                if (do_anchor && dist_c < 75.0 && mat > TTY_MAT_STONE && mat <= TTY_MAT_ATMO) {
+                if (do_anchor && dist_c < 85.0 && mat > TTY_MAT_DEFAULT && mat <= TTY_MAT_ATMO) {
                     const char *alpha = k_mat_alphabets[mat];
                     int len = k_mat_lengths[mat];
                     unsigned h = (unsigned)cx * 374761393u + (unsigned)cy * 668265263u;
@@ -1862,18 +1964,18 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
                     if (ri < 1) ri = 1;
                     if (ri >= len) ri = len - 1;
                     g_out = k_style_ramps[dom_style][ri];
-                    bg_scale = 0.85f - 0.30f * style_str;
+                    bg_scale = 0.68f - 0.28f * style_str;
                 } else {
                     int ri = 1 + (int)(clamp01(ml) * (float)(sizeof(k_tonal_ramp) - 3) + 0.5f);
                     g_out = k_tonal_ramp[ri];
                 }
                 /* Calm far-distance interiors into clean low-res silhouettes (zero gibberish). */
-                float dist_calm = clamp01((float)((dist_c - 55.0) * 0.012));
+                float dist_calm = clamp01((float)((dist_c - 65.0) * 0.011));
                 if (dist_calm > 0.0f) {
-                    bg_scale = bg_scale + (0.96f - bg_scale) * dist_calm;
-                    if (dist_calm > 0.55f) g_out = '.';
+                    bg_scale = bg_scale + (0.92f - bg_scale) * dist_calm;
+                    if (dist_calm > 0.62f) g_out = '.';
                 }
-                float fg_scale = 1.07f - 0.06f * dist_calm;
+                float fg_scale = 1.24f - 0.18f * dist_calm;
                 if (frame.glyphs) frame.glyphs[idx] = g_out;
                 if (fg_rgb) fg_rgb[idx] = to_rgb(mr * fg_scale, mg * fg_scale, mb * fg_scale);
                 if (bg_rgb) bg_rgb[idx] = dual ? to_rgb(mr * bg_scale, mg * bg_scale, mb * bg_scale) : row_bg;
@@ -1904,6 +2006,7 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
         Shading s = {
             .camera = cam, .lights = lights, .shadow = shadow, .rgb = sbuf.rgb,
             .lamp_glow = opts ? opts->lamp_glow : 0.0f,
+            .weather = opts ? opts->weather : 0,
         };
         TtyVertex t0 = cam.target;
         TtyVertex eye = {
@@ -2322,6 +2425,7 @@ void tty_postprocess(TtyFrame frame, TtyRGB *fg_rgb, TtyRGB *bg_rgb,
                 const double d = frame.depth[i];
                 if (d <= 0.0) continue;
                 const float z = (float)(1.0 / d);
+                if (opts->enable_fog && opts->fog_end > 1.0f && z > opts->fog_end * 0.65f) continue;
                 float occ = 0.0f;
                 int samples = 0;
                 for (int k = 0; k < 8; ++k) {
@@ -2434,6 +2538,13 @@ void tty_postprocess(TtyFrame frame, TtyRGB *fg_rgb, TtyRGB *bg_rgb,
         const float half_h = (float)height * 0.5f;
         const float inv_hh = half_h > 1e-4f ? (1.0f / half_h) : 1.0f;
         const float aspect_f = (float)(frame.cell_aspect > 0.0 ? frame.cell_aspect : 0.5);
+        float sun_ux = opts->sun_x, sun_uy = opts->sun_y, sun_uz = opts->sun_z;
+        float sun_l2 = sun_ux * sun_ux + sun_uy * sun_uy + sun_uz * sun_uz;
+        const int has_sun = (sun_l2 > 1e-6f);
+        if (has_sun) {
+            float inv_sl = 1.0f / (float)sqrt((double)sun_l2);
+            sun_ux *= inv_sl; sun_uy *= inv_sl; sun_uz *= inv_sl;
+        }
 
         for (int y = 0; y < height; ++y) {
             const float ty = (float)y * inv_h;
@@ -2466,6 +2577,20 @@ void tty_postprocess(TtyFrame frame, TtyRGB *fg_rgb, TtyRGB *bg_rgb,
                         float ht = clamp01(1.0f - clamp01((elev + 0.06f) * 1.45f));
                         float ht_s = ht * ht * (3.0f - 2.0f * ht);
                         c_sky = lerp_rgb(opts->sky_top, opts->sky_horizon, ht_s);
+                        /* 3D Sun Disc & Warm Mie Atmospheric Halo in true sky.sun_dir */
+                        if (!opts->sky_stars && has_sun && sun_uy > -0.08f) {
+                            float sdot = wx * sun_ux + r_y * sun_uy + wz * sun_uz;
+                            if (sdot > 0.55f) {
+                                float h1 = (sdot - 0.55f) * (1.0f / 0.45f);
+                                float halo = h1 * h1 * h1 * (sun_uy < 0.25f ? 0.72f : 0.45f);
+                                TtyRGB sun_col = sun_uy < 0.25f ? (TtyRGB){255, 198, 122} : (TtyRGB){255, 246, 214};
+                                c_sky = lerp_rgb(c_sky, sun_col, clamp01(halo));
+                                if (sdot > 0.9945f) {
+                                    c_sky = (TtyRGB){255, 252, 232};
+                                    if (frame.glyphs) frame.glyphs[i] = sdot > 0.9980f ? '@' : 'O';
+                                }
+                            }
+                        }
                         /* World-anchored sky dome plane coordinates for clouds/stars */
                         float dome_s = 1.0f / (elev > 0.14f ? elev : 0.14f);
                         az_x = wx * dome_s * 1.35f;
@@ -2477,14 +2602,14 @@ void tty_postprocess(TtyFrame frame, TtyRGB *fg_rgb, TtyRGB *bg_rgb,
                     if (bg_rgb) bg_rgb[i] = c_sky;
                     if (fg_rgb) fg_rgb[i] = c_sky;
 
-                    /* Drifting 3D sky-dome clouds */
+                    /* Drifting 3D sky-dome clouds (zero-FFI fast trig) */
                     int drew_cloud = 0;
                     if (opts->sky_clouds > 0.05f && elev > 0.04f) {
                         float u = az_x + opts->weather_time * (0.04f + opts->wind * 0.08f);
                         float v = az_y + opts->weather_time * 0.02f;
-                        float n1 = (float)sin((double)u) * (float)cos((double)(v + u * 0.25f));
-                        float n2 = (float)sin((double)(u * 1.9f - v * 1.3f + 1.3f));
-                        float n3 = (float)cos((double)(u * 0.45f + v * 0.8f));
+                        float n1 = fast_sin_f(u) * fast_cos_f(v + u * 0.25f);
+                        float n2 = fast_sin_f(u * 1.9f - v * 1.3f + 1.3f);
+                        float n3 = fast_cos_f(u * 0.45f + v * 0.8f);
                         float cval = (n1 * 0.50f + n2 * 0.30f + n3 * 0.20f) * 0.5f + 0.5f;
                         float thresh = 0.96f - opts->sky_clouds * 0.56f;
                         if (cval > thresh) {
@@ -2528,7 +2653,7 @@ void tty_postprocess(TtyFrame frame, TtyRGB *fg_rgb, TtyRGB *bg_rgb,
                             int sy = sky3d ? (int)floor((double)(az_y * 26.0f)) : y;
                             unsigned h = cell_hash(sx, sy);
                             if ((h & 127u) == 0u) {
-                                float tw = 0.55f + 0.45f * (float)sin((double)(opts->weather_time * 2.4f + (float)(h & 31u)));
+                                float tw = 0.55f + 0.45f * fast_sin_f(opts->weather_time * 2.4f + (float)(h & 31u));
                                 frame.glyphs[i] = (h & 256u) ? '.' : ((h & 512u) ? '\'' : '`');
                                 if (fg_rgb) {
                                     fg_rgb[i] = lerp_rgb(c_sky, (TtyRGB){220, 232, 255}, 0.45f + 0.45f * tw);
@@ -2648,58 +2773,87 @@ void tty_postprocess(TtyFrame frame, TtyRGB *fg_rgb, TtyRGB *bg_rgb,
         }
     }
 
-    /* 3b. Dynamic Weather Particles (Wind-driven Rain, Drifting Snow, Dusk/Night Fireflies). */
+    /* 3b. True 3D Depth-Occluded Volumetric Weather (3 parallax depth shells tested against depth!). */
     if ((opts->weather >= TTY_WEATHER_RAIN || opts->fireflies > 0.05f) && frame.glyphs && fg_rgb) {
         const float wt = opts->weather_time;
         const float wind = opts->wind > 0.0f ? opts->wind : 0.45f;
-        /* Anchor rain/snow/fireflies to camera yaw & pitch so turning your head pans past them! */
-        const int yaw_off = opts->use_3d_sky ? (int)floor((double)(opts->cam_yaw * 46.0f)) : 0;
-        const int pit_off = opts->use_3d_sky ? (int)floor((double)(opts->cam_pitch * 28.0f)) : 0;
+        const float yaw_f = opts->use_3d_sky ? opts->cam_yaw : 0.0f;
+        const float pit_f = opts->use_3d_sky ? opts->cam_pitch : 0.0f;
+        /* Project camera translation into sideways/vertical parallax for true 3D rain/snow feel */
+        const float cam_pan = opts->cam_x * (float)cos((double)yaw_f) + opts->cam_z * (float)sin((double)yaw_f);
         if (opts->weather == TTY_WEATHER_RAIN || opts->weather == TTY_WEATHER_STORM) {
-            int density_mask = (opts->weather == TTY_WEATHER_STORM) ? 31 : 63;
-            int fall_y = (int)floor((double)(wt * 42.0f));
-            int slant_x = (int)floor((double)(wt * (10.0f + wind * 14.0f)));
-            char streak = wind > 0.55f ? '/' : '|';
-            for (int y = 0; y < height; ++y) {
-                size_t row = (size_t)y * (size_t)width;
-                for (int x = 0; x < width; ++x) {
-                    int rx = x - yaw_off + (int)((float)(y + pit_off) * wind * 0.45f) + slant_x;
-                    int ry = y + pit_off - fall_y;
-                    unsigned h = cell_hash(rx, ry >> 1);
-                    if ((h & (unsigned)density_mask) == 0u) {
+            static const float r_dists[3] = {5.5f, 14.0f, 30.0f};
+            static const float r_speeds[3] = {52.0f, 34.0f, 20.0f};
+            static const float r_alphas[3] = {0.72f, 0.48f, 0.28f};
+            static const unsigned r_masks[3] = {127u, 95u, 63u};
+            const int is_storm = (opts->weather == TTY_WEATHER_STORM);
+            for (int layer = 0; layer < 3; ++layer) {
+                float d_shell = r_dists[layer];
+                int yaw_off = (int)floor((double)(yaw_f * (38.0f + layer * 16.0f) + cam_pan * (6.5f / (1.0f + layer * 0.9f))));
+                int pit_off = (int)floor((double)(pit_f * (24.0f + layer * 8.0f) - opts->cam_y * (2.2f / (1.0f + layer * 0.8f))));
+                int fall_y = (int)floor((double)(wt * r_speeds[layer]));
+                int slant_x = (int)floor((double)(wt * (8.0f + wind * (14.0f - layer * 3.0f))));
+                unsigned mask = is_storm ? (r_masks[layer] >> 1) : r_masks[layer];
+                char streak = (layer == 2) ? '.' : (wind > 0.50f ? '/' : '|');
+                float alpha = r_alphas[layer];
+                for (int y = 0; y < height; ++y) {
+                    size_t row = (size_t)y * (size_t)width;
+                    for (int x = 0; x < width; ++x) {
                         size_t i = row + (size_t)x;
-                        frame.glyphs[i] = streak;
-                        fg_rgb[i] = lerp_rgb(fg_rgb[i], (TtyRGB){180, 212, 245}, 0.72f);
+                        /* Depth occlusion: buildings/trees closer than d_shell BLOCK this rain layer! */
+                        if (frame.depth[i] > 0.0 && (1.0 / frame.depth[i]) < (double)d_shell) continue;
+                        int rx = x - yaw_off + (int)((float)(y + pit_off) * wind * 0.42f) + slant_x;
+                        int ry = y + pit_off - fall_y;
+                        unsigned h = cell_hash(rx + layer * 97, (ry >> (layer == 0 ? 1 : 0)) + layer * 31);
+                        if ((h & mask) == 0u) {
+                            frame.glyphs[i] = streak;
+                            fg_rgb[i] = lerp_rgb(fg_rgb[i], (TtyRGB){186, 214, 246}, alpha);
+                        }
                     }
                 }
             }
         } else if (opts->weather == TTY_WEATHER_SNOW) {
-            int fall_y = (int)floor((double)(wt * 7.5f));
-            for (int y = 0; y < height; ++y) {
-                size_t row = (size_t)y * (size_t)width;
-                int drift = (int)floor((double)(sin((double)(wt * 1.4f + (float)(y + pit_off) * 0.18f)) * (2.5f + wind * 2.0f)));
-                for (int x = 0; x < width; ++x) {
-                    unsigned h = cell_hash(x - yaw_off + drift, y + pit_off - fall_y);
-                    if ((h & 63u) == 0u) {
+            static const float s_dists[3] = {5.0f, 13.0f, 28.0f};
+            static const float s_speeds[3] = {9.5f, 6.2f, 3.8f};
+            static const float s_alphas[3] = {0.88f, 0.62f, 0.36f};
+            static const char s_glyphs[3] = {'*', '+', '.'};
+            for (int layer = 0; layer < 3; ++layer) {
+                float d_shell = s_dists[layer];
+                int yaw_off = (int)floor((double)(yaw_f * (36.0f + layer * 15.0f) + cam_pan * (6.0f / (1.0f + layer * 0.9f))));
+                int pit_off = (int)floor((double)(pit_f * (22.0f + layer * 8.0f) - opts->cam_y * (2.0f / (1.0f + layer * 0.8f))));
+                int fall_y = (int)floor((double)(wt * s_speeds[layer]));
+                float alpha = s_alphas[layer];
+                char g_s = s_glyphs[layer];
+                for (int y = 0; y < height; ++y) {
+                    size_t row = (size_t)y * (size_t)width;
+                    int drift = (int)floor((double)(sin((double)(wt * (1.2f + layer * 0.3f) + (float)(y + pit_off) * 0.16f)) * (2.8f + wind * 1.8f)));
+                    for (int x = 0; x < width; ++x) {
                         size_t i = row + (size_t)x;
-                        frame.glyphs[i] = (h & 128u) ? '*' : ((h & 256u) ? '+' : '.');
-                        fg_rgb[i] = lerp_rgb(fg_rgb[i], (TtyRGB){244, 248, 255}, 0.85f);
+                        if (frame.depth[i] > 0.0 && (1.0 / frame.depth[i]) < (double)d_shell) continue;
+                        unsigned h = cell_hash(x - yaw_off + drift + layer * 73, y + pit_off - fall_y + layer * 41);
+                        if ((h & 127u) == 0u) {
+                            frame.glyphs[i] = g_s;
+                            fg_rgb[i] = lerp_rgb(fg_rgb[i], (TtyRGB){244, 248, 255}, alpha);
+                        }
                     }
                 }
             }
         }
         if (opts->fireflies > 0.08f) {
+            int yaw_off = (int)floor((double)(yaw_f * 44.0f + cam_pan * 5.0f));
+            int pit_off = (int)floor((double)(pit_f * 26.0f));
             int y_start = height / 3;
             for (int y = y_start; y < height - 1; ++y) {
                 size_t row = (size_t)y * (size_t)width;
                 for (int x = 0; x < width; ++x) {
+                    size_t i = row + (size_t)x;
+                    if (frame.depth[i] > 0.0 && (1.0 / frame.depth[i]) < 7.0) continue;
                     int fx = x - yaw_off + (int)floor((double)(sin((double)(wt * 0.9f + (float)y * 0.4f)) * 2.0f));
                     int fy = y + pit_off + (int)floor((double)(cos((double)(wt * 0.7f + (float)x * 0.3f)) * 1.5f));
                     unsigned h = cell_hash(fx, fy);
                     if ((h & 511u) == 0u) {
                         float pulse = 0.5f + 0.5f * (float)sin((double)(wt * 4.5f + (float)(h & 63u)));
                         if (pulse > 0.35f) {
-                            size_t i = row + (size_t)x;
                             frame.glyphs[i] = pulse > 0.78f ? '*' : '.';
                             fg_rgb[i] = lerp_rgb(fg_rgb[i], (TtyRGB){255, 228, 110}, opts->fireflies * pulse);
                         }
@@ -2709,8 +2863,10 @@ void tty_postprocess(TtyFrame frame, TtyRGB *fg_rgb, TtyRGB *bg_rgb,
         }
     }
 
-    /* 4. Bayer 4x4 ordered dithering & curated retro color palettes. */
-    if ((opts->dither || opts->palette > TTY_PAL_DEFAULT) && (fg_rgb || bg_rgb)) {
+    /* 4. Bayer 4x4 ordered dithering & curated retro color palettes.
+       Only apply Bayer dithering on retro palettes (palette > 0) so Full Color stays
+       silky-smooth with zero checkerboard grid artifacts! */
+    if (opts->palette > TTY_PAL_DEFAULT && (fg_rgb || bg_rgb)) {
         static const float bayer4[4][4] = {
             {-0.46875f,  0.03125f, -0.34375f,  0.15625f},
             { 0.28125f, -0.21875f,  0.40625f, -0.09375f},

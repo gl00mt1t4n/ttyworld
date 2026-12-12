@@ -8,10 +8,10 @@ all: ttyworld
 ttyworld: ttyworld_mt.o demo.o bench.o mesh.o term_live.o
 	$(CC) $(LDFLAGS) $^ -pthread $(LDLIBS) -o $@
 
-ttyworld_mt.o: ttyworld.c ttyworld.h font_shapes.h ttyworld_codec.h ttyworld_styles.h
+ttyworld_mt.o: ttyworld.c ttyworld.h font_shapes.h ttyworld_codec.h ttyworld_gi.h ttyworld_styles.h
 	$(CC) $(CFLAGS) -DTTY_PTHREADS -pthread -c ttyworld.c -o $@
 
-ttyworld.o: font_shapes.h ttyworld_codec.h ttyworld_styles.h
+ttyworld.o: font_shapes.h ttyworld_codec.h ttyworld_gi.h ttyworld_styles.h
 test_renderer.o: ttyworld_codec.h
 ttyworld.o demo.o bench.o test_renderer.o term_live.o: ttyworld.h
 
@@ -40,14 +40,14 @@ web: web/ttyworld.wasm
 
 PORT ?= 8046
 serve: web
-	python -m http.server $(PORT) --bind 127.0.0.1 --directory web
+	python3 tools/serve.py $(PORT)
 
 bench-browser smoke-browser: web
 	@python -m http.server 8052 --bind 127.0.0.1 --directory web >/dev/null 2>&1 & \
 	pid=$$!; trap 'kill $$pid 2>/dev/null || :' EXIT; \
 	BENCH_URL=http://127.0.0.1:8052/ node tools/bench/browser.mjs $(if $(filter smoke-browser,$@),--smoke)
 
-web/ttyworld.wasm: web/viewer.c ttyworld.c ttyworld.h font_shapes.h ttyworld_codec.h ttyworld_styles.h mesh.c mesh.h web/freestanding/math.h web/freestanding/string.h
+web/ttyworld.wasm: web/viewer.c ttyworld.c ttyworld.h font_shapes.h ttyworld_codec.h ttyworld_gi.h ttyworld_styles.h mesh.c mesh.h web/freestanding/math.h web/freestanding/string.h
 	$(WASM_CC) --target=wasm32 -O3 -msimd128 -std=c17 -ffreestanding -fno-math-errno -ffp-contract=off \
 		-Iweb/freestanding -nostdlib -Wl,--no-entry,--allow-undefined,--strip-all,-z,stack-size=262144 \
 		web/viewer.c ttyworld.c mesh.c -o $@

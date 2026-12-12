@@ -226,7 +226,7 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
     int taa_on = 1;
     int atmo_on = 1;
     int gi_on = 1;
-    int present_mode = TTY_PRESENT_PIXELS_2X; /* Exact parity with browser default */
+    int present_mode = TTY_PRESENT_HYBRID_2X; /* Exact parity with browser default */
     int shadow_dirty = 1;
     int sent_w = 0, sent_h = 0;
     TtySunPass cached_sun;
@@ -379,6 +379,26 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
                 else if (c == '2') { preset = 1; shadow_dirty = 1; }
                 else if (c == '3') { preset = 2; shadow_dirty = 1; }
                 else if (c == '4') { preset = 3; shadow_dirty = 1; }
+                else if (is_hd_obs == 3 && ((c >= '5' && c <= '9') || c == '0')) {
+                    /* Purdue quick-teleport landmark bookmarks (exact parity with Browser) */
+                    static const double lm_pos[6][6] = {
+                        {0.0, 1.75, -42.0, 0.0, 0.16, 0.0},      /* 5: Bell Tower */
+                        {23.8, 1.75, 128.0, 0.0, 0.08, 0.0},     /* 6: Engineering Fountain */
+                        {-150.0, 1.75, -276.0, 0.0, 0.08, 0.0},  /* 7: Loeb Fountain */
+                        {315.0, 2.2, -180.0, -1.57, 0.06, 0.0},  /* 8: Chauncey Village */
+                        {-174.2, 3.0, 585.0, 0.0, 0.14, 0.0},    /* 9: Mackey Arena */
+                        {0.0, 95.0, -180.0, 0.0, -0.38, 1.0},    /* 0: Aerial Campus */
+                    };
+                    int idx_lm = (c == '0') ? 5 : (c - '5');
+                    view.target = (TtyVertex){lm_pos[idx_lm][0], lm_pos[idx_lm][1], lm_pos[idx_lm][2]};
+                    view.yaw = lm_pos[idx_lm][3];
+                    view.pitch = lm_pos[idx_lm][4];
+                    vel_x = vel_y = vel_z = 0.0;
+                    flying = (int)lm_pos[idx_lm][5];
+                    on_ground = !flying;
+                    jumps_used = flying ? 3 : 0;
+                    hist.prev_width = 0;
+                }
                 else if (c == 'u' || c == 'U') { weather_mode = (weather_mode >= 4) ? -1 : (weather_mode + 1); }
                 else if (c == 'p' || c == 'P') { palette = (palette + 1) % 6; sent_w = 0; }
                 else if (c == 'b' || c == 'B') { dither = !dither; sent_w = 0; }
@@ -566,6 +586,7 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
             .chunks = &chunk_grid,
             .render_dist = rdist,
             .lamp_glow = (float)sky.lamp_scale,
+            .weather = sky.weather,
         };
         if (style_mode > 0) tty_style_weights_from_slider((float)(style_mode - 1), sopts.style_weights);
 
@@ -596,6 +617,12 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
                 .lightning = sky.lightning,
                 .cam_yaw = (float)view.yaw,
                 .cam_pitch = (float)view.pitch,
+                .cam_x = (float)view.target.x,
+                .cam_y = (float)view.target.y,
+                .cam_z = (float)view.target.z,
+                .sun_x = (float)sky.sun_dir.x,
+                .sun_y = (float)sky.sun_dir.y,
+                .sun_z = (float)sky.sun_dir.z,
                 .use_3d_sky = 1,
                 .enable_gi = gi_on,
             };
@@ -646,6 +673,20 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
                                 : lv == 2 ? (TtyRGB){178, 134, 98}
                                           : (TtyRGB){72, 118, 82};
                         bg[idx] = (TtyRGB){12, 16, 26};
+                    }
+                }
+            }
+            if (is_hd_obs == 3) {
+                static const double pins[5][2] = {{0.0, -0.8}, {23.8, 151.2}, {-150.0, -253.4}, {340.0, -180.0}, {-174.2, 671.8}};
+                static const char pchars[5] = {'B', 'F', 'L', 'C', 'M'};
+                for (int pk = 0; pk < 5; ++pk) {
+                    int lmx = (int)(((pins[pk][0] - (map_cx - map_half)) / (2.0 * map_half)) * (double)MAP_W);
+                    int lmz = MAP_H - 1 - (int)(((pins[pk][1] - (map_cz - map_half)) / (2.0 * map_half)) * (double)MAP_H);
+                    if (lmx >= 0 && lmx < MAP_W && lmz >= 0 && lmz < MAP_H && !(lmx == pmx && lmz == pmz)) {
+                        size_t pidx = (size_t)(oy + lmz) * (size_t)cols + (size_t)(ox + lmx);
+                        glyphs[pidx] = pchars[pk];
+                        fg[pidx] = (TtyRGB){255, 224, 110};
+                        bg[pidx] = (TtyRGB){38, 48, 72};
                     }
                 }
             }
@@ -717,7 +758,7 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
         const char *move_tag = flying ? (sprinting ? "FLY+" : "FLY") : (sprinting ? "SPRINT" : (on_ground ? "WALK" : (jumps_used >= 2 ? "JUMP2" : "JUMP1")));
         pos += (size_t)snprintf(
             out_buf + pos, out_cap - pos,
-            "\033[%d;1H\033[0m\033[K\033[7m ttyworld \033[0m %s | %s | %02d:%02d%s %s | %s | %.0ffps | %s | 2xW:run Space(3=fly) M:map U:weather 1-4:time V:mode P:pal Q:quit\033[?2026l",
+            "\033[%d;1H\033[0m\033[K\033[7m ttyworld \033[0m %s | %s | %02d:%02d%s %s | %s | %.0ffps | %s | 2xW:run Space(3=fly) 5-9/0:jump M:map O:GI U:wx V:mode Q:quit\033[?2026l",
             rows + 1, label, move_tag, clk_h12, clk_m, ampm, weather_names[sky.weather],
             mode_names[present_mode], fps, pal_names[palette]);
 

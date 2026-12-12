@@ -237,6 +237,7 @@ EXPORT(render_shaped) void render_shaped(int cols, int rows, double aspect,
         .chunks = &chunk_grids[active],
         .render_dist = rdist,
         .lamp_glow = (float)sky.lamp_scale,
+        .weather = sky.weather,
     };
     if (has_preset && style_strength <= 0.0) {
         for (int k = 0; k < 4; ++k) opts.style_weights[k] = active_preset.style_weights[k];
@@ -260,6 +261,12 @@ EXPORT(render_shaped) void render_shaped(int cols, int rows, double aspect,
             popts.palette = palette;
             popts.cam_yaw = (float)yaw;
             popts.cam_pitch = (float)pitch;
+            popts.cam_x = (float)x;
+            popts.cam_y = (float)y;
+            popts.cam_z = (float)z;
+            popts.sun_x = (float)sun_x;
+            popts.sun_y = (float)sun_y;
+            popts.sun_z = (float)sun_z;
             popts.use_3d_sky = 1;
             popts.enable_gi = enable_gi;
         } else {
@@ -286,6 +293,12 @@ EXPORT(render_shaped) void render_shaped(int cols, int rows, double aspect,
                 .lightning = sky.lightning,
                 .cam_yaw = (float)yaw,
                 .cam_pitch = (float)pitch,
+                .cam_x = (float)x,
+                .cam_y = (float)y,
+                .cam_z = (float)z,
+                .sun_x = (float)sun_x,
+                .sun_y = (float)sun_y,
+                .sun_z = (float)sun_z,
                 .use_3d_sky = 1,
                 .enable_gi = enable_gi,
             };
