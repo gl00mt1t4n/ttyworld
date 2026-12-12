@@ -26,8 +26,8 @@ import font_bake  # noqa: E402
 SCENES = {
     "taj_mahal_hd": {
         "obj": "web/scenes/taj_mahal_hd.obj",
-        "start": (0.0, -0.30, -4.6, 0.0, 0.07),
-        "end": (0.85, 0.15, -2.2, 0.28, 0.14),
+        "start": (0.0, 1.65, -20.0, 0.0, 0.10),
+        "end": (3.5, 3.0, -10.0, 0.25, 0.16),
     },
     "observatory_hd": {
         "obj": "web/scenes/observatory_hd.obj",

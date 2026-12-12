@@ -90,7 +90,7 @@ function resetView() {
   } else if (selected === 'sponza') {
     camera = {yaw: -1.57, pitch: .06, distance: 0, x: -8.5, y: 1.65, z: 0};
   } else if (selected === 'taj_mahal_hd') {
-    camera = {yaw: 0, pitch: .08, distance: 0, x: 0, y: -.35, z: -4.2};
+    camera = {yaw: 0, pitch: .10, distance: 0, x: 0, y: 1.65, z: -20.0};
   } else if (selected === 'taj_mahal') {
     camera = {yaw: -.34, pitch: -.11, distance: 0, x: -.65, y: .21, z: -1.83};
   } else {
