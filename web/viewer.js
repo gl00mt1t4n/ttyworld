@@ -1,4 +1,4 @@
-import {look, metricWalk, move, observatoryGround} from './walk.mjs?v=2';
+import {look, metricWalk, move, observatoryGround} from './walk.mjs?v=3';
 import {contours, observatoryFloor, samplesX, samplesY} from './contours.mjs';
 
 const view = document.querySelector('#view');
@@ -11,6 +11,8 @@ const modeSelect = document.querySelector('#mode');
 const codecSelect = document.querySelector('#codec');
 const densitySelect = document.querySelector('#density');
 const presetSelect = document.querySelector('#preset');
+const paletteSelect = document.querySelector('#palette');
+const ditherCheck = document.querySelector('#dither');
 const vibeSelect = document.querySelector('#vibe');
 const styleSlider = document.querySelector('#style');
 const styleMixSlider = document.querySelector('#styleMix');
@@ -23,6 +25,8 @@ const keysHelp = document.querySelector('#keys');
 const lineHeight = 16;
 let shapedCellPx = Number(densitySelect?.value) || 10;
 let timePreset = Number(presetSelect?.value) || 0;
+let paletteMode = Number(paletteSelect?.value) || 0;
+let ditherEnabled = ditherCheck ? ditherCheck.checked : true;
 let atmoEnabled = atmoCheck ? atmoCheck.checked : true;
 let anchorEnabled = anchorCheck ? anchorCheck.checked : true;
 let taaEnabled = taaCheck ? taaCheck.checked : true;
@@ -50,7 +54,7 @@ syncSurface();
 
 async function openRenderer() {
   const start = probe && now();
-  const response = await fetch(new URL('ttyworld.wasm?v=2', import.meta.url));
+  const response = await fetch(new URL('ttyworld.wasm?v=3', import.meta.url));
   if (!response.ok) throw new Error(`Renderer HTTP ${response.status}`);
   const bytes = await response.arrayBuffer();
   const fetched = probe && now();
@@ -98,7 +102,23 @@ function draw(time) {
     const active = key => Number(keys.has(key));
     look(camera, (active('ArrowLeft')-active('ArrowRight'))*seconds*1.6,
                  (active('ArrowUp')-active('ArrowDown'))*seconds*1.6);
-    move(camera, active('w')-active('s'), active('d')-active('a'), seconds, ground, active(' ')-active('Shift'));
+    const fwd = active('w') - active('s');
+    const side = active('d') - active('a');
+    const vert = active(' ') - active('Shift');
+    if (metricScene) {
+      move(camera, fwd, side, seconds, ground, vert);
+    } else if (fwd || side || vert) {
+      const speed = 3.0;
+      const mag = Math.hypot(fwd, side) || 1;
+      const s = Math.sin(camera.yaw), c = Math.cos(camera.yaw);
+      const dx = (side * c - fwd * s) * speed * seconds / mag;
+      const dz = (fwd * c + side * s) * speed * seconds / mag;
+      const dy = vert * speed * 0.85 * seconds;
+      wasm.move_player(camera.x, camera.y, camera.z, dx, dy, dz, 0.26, 0.22);
+      camera.x = wasm.moved_x();
+      camera.y = wasm.moved_y();
+      camera.z = wasm.moved_z();
+    }
     currentTime = time;
   } else currentTime = undefined;
   const surface = isCanvasMode(renderMode) ? canvas : view;
@@ -131,7 +151,7 @@ function draw(time) {
                        timePreset, Number(atmoEnabled), 1, 1,
                        Number(anchorEnabled), (time || performance.now()) * 0.001,
                        Number(taaEnabled), useNeural, stylePos, styleMix,
-                       0, presentCodeFor(renderMode));
+                       0, presentCodeFor(renderMode), paletteMode, Number(ditherEnabled));
     const buf = wasm.memory.buffer;
     const count = cols * rows;
     const glyphs = new Uint8Array(buf, wasm.glyphs_ptr(), count);
@@ -300,6 +320,14 @@ try {
   });
   presetSelect?.addEventListener('change', () => {
     timePreset = Number(presetSelect.value) || 0;
+    redraw();
+  });
+  paletteSelect?.addEventListener('change', () => {
+    paletteMode = Number(paletteSelect.value) || 0;
+    redraw();
+  });
+  ditherCheck?.addEventListener('change', () => {
+    ditherEnabled = ditherCheck.checked;
     redraw();
   });
   atmoCheck?.addEventListener('change', () => {

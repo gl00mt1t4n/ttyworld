@@ -60,7 +60,7 @@ static ObjMesh *load_obj(const char *path, int center) {
 int main(int argc, char **argv) {
     TtyMesh mesh = {cube_vertices, cube_faces, sizeof cube_faces / sizeof *cube_faces};
     int bench = 0;
-    int color = 0, lit = 0, shaped = 0, atmo = 0, anchor = 0, neural = 0, live = 0, dump = 0, present_mode = 1, sun_preset = 0;
+    int color = 0, lit = 0, shaped = 0, atmo = 0, anchor = 0, neural = 0, live = 0, dump = 0, present_mode = 1, sun_preset = 0, palette = 0;
     int width = 48, height = 20;
     const char *path = NULL;
     TtyLights lights = {.ambient = 0.08, .direct = 0.9, .sun = {-2,4,1}};
@@ -81,9 +81,14 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--anchor")) anchor = 1;
         else if (!strcmp(argv[i], "--live")) live = 1;
         else if (!strcmp(argv[i], "--dump-frame")) dump = 1;
+        else if (!strcmp(argv[i], "--dump-seq")) dump = 2;
         else if (!strcmp(argv[i], "--mode") && i + 1 < argc) {
             present_mode = atoi(argv[++i]);
             if (present_mode < 0 || present_mode > 3) goto usage;
+        }
+        else if (!strcmp(argv[i], "--palette") && i + 1 < argc) {
+            palette = atoi(argv[++i]);
+            if (palette < 0 || palette > 5) goto usage;
         }
         else if (!strcmp(argv[i], "--codec") && i + 1 < argc) {
             const char *c = argv[++i];
@@ -164,27 +169,69 @@ int main(int argc, char **argv) {
             ? (TtyView){.yaw = 0.0, .pitch = 0.04, .distance = 0.0, .target = {0.0, 1.65, -8.0}}
             : (TtyView){.yaw = 0.0, .pitch = 0.08, .distance = 0.0, .target = {0.0, -0.35, -4.2}};
         TtyLights dl = {.sun = {-2.5, 3.2, -1.8}, .ambient = 0.06, .direct = 0.60};
+        if (sun_preset == 1) dl = (TtyLights){.sun = {-4.0, 1.05, -2.2}, .ambient = 0.05, .direct = 0.56, .lamp = {0, 0.8, 0}, .lamp_power = 0.8};
+        else if (sun_preset == 2) dl = (TtyLights){.sun = {0, 1, 0}, .ambient = 0.04, .direct = 0.0, .lamp = {0, 1.2, -0.8}, .lamp_power = 4.0};
         TtySunPass dsun = tty_shadow(mesh, dl.sun, (TtyShadow){dmap, 128, shadow_ext});
-        TtyRGB sky_t = {12, 26, 52}, sky_h = {62, 92, 128};
-        TtyShapeOptions dopts = {
-            .dual_color = 1, .crease_boost = 1, .world_anchor = 1,
-            .sky_gradient = 1, .sky_top = sky_t, .sky_horizon = sky_h,
-            .present_mode = present_mode,
-        };
-        tty_render_shaped(df, mesh, dv, dl, &dsun, (TtySubBuffer){sd, sf, sc}, dfg, dbg, &dopts);
+        TtyRGB sky_t = sun_preset == 2 ? (TtyRGB){4, 8, 22}
+                     : sun_preset == 1 ? (TtyRGB){34, 22, 48}
+                                       : (TtyRGB){12, 26, 52};
+        TtyRGB sky_h = sun_preset == 2 ? (TtyRGB){14, 22, 46}
+                     : sun_preset == 1 ? (TtyRGB){142, 76, 48}
+                                       : (TtyRGB){62, 92, 128};
         float fext = (float)shadow_ext;
-        TtyPostOptions dpopts = {
-            .enable_ssao = 1, .enable_fog = 1, .enable_bloom = 1,
-            .ssao_strength = 0.52f, .ssao_radius = fext * 0.08f > 0.25f ? fext * 0.08f : 0.25f,
-            .fog_start = fext * 0.65f, .fog_end = fext * 4.5f,
-            .sky_top = sky_t, .sky_horizon = sky_h,
-            .bloom_threshold = 0.68f, .bloom_intensity = 0.45f,
-        };
-        tty_postprocess(df, dfg, present_mode != TTY_PRESENT_PURE_ASCII ? dbg : NULL,
-                        (TtyPostBuffer){br, bgc, bb}, &dpopts);
-        fwrite(dg, 1, cnt, stdout);
-        fwrite(dfg, 3, cnt, stdout);
-        fwrite(dbg, 3, cnt, stdout);
+        double s_rad = ext * 0.28;
+        if (s_rad < 0.8) s_rad = 0.8;
+        if (s_rad > 5.0) s_rad = 5.0;
+        TtyPointLight dlanterns[4];
+        int frames_done = 0;
+        for (;;) {
+            double tphase = 0.0;
+            if (dump == 2) {
+                if (scanf("%lf %lf %lf %lf %lf %lf",
+                          &dv.target.x, &dv.target.y, &dv.target.z,
+                          &dv.yaw, &dv.pitch, &tphase) != 6) break;
+            } else if (frames_done > 0) {
+                break;
+            }
+            if (sun_preset == 1 || sun_preset == 2) {
+                double f0 = 0.90 + 0.10 * sin(tphase * 5.2);
+                double f1 = 0.90 + 0.10 * sin(tphase * 4.7 + 1.9);
+                double p0 = sun_preset == 2 ? 4.2 : 1.8;
+                double p1 = sun_preset == 2 ? 3.6 : 1.4;
+                double y0 = sun_preset == 2 ? 0.5 : 0.4;
+                double y1 = sun_preset == 2 ? 0.8 : 0.6;
+                dlanterns[0] = (TtyPointLight){{-s_rad, y0, -s_rad}, p0 * f0, {255, 175, 70}};
+                dlanterns[1] = (TtyPointLight){{ s_rad, y0, -s_rad}, p0 * f1, {255, 175, 70}};
+                dlanterns[2] = (TtyPointLight){{-s_rad, y1,  s_rad * 0.5}, p1 * f1, {255, 165, 65}};
+                dlanterns[3] = (TtyPointLight){{ s_rad, y1,  s_rad * 0.5}, p1 * f0, {255, 165, 65}};
+                dl.extra_lamps = dlanterns;
+                dl.extra_lamp_count = 4;
+            }
+            TtyShapeOptions dopts = {
+                .dual_color = 1, .crease_boost = 1, .world_anchor = 1,
+                .time_phase = (float)tphase,
+                .sky_gradient = 1, .sky_top = sky_t, .sky_horizon = sky_h,
+                .present_mode = present_mode,
+            };
+            tty_render_shaped(df, mesh, dv, dl, dl.direct > 0.0 ? &dsun : NULL,
+                              (TtySubBuffer){sd, sf, sc}, dfg, dbg, &dopts);
+            TtyPostOptions dpopts = {
+                .enable_ssao = 1, .enable_fog = 1, .enable_bloom = 1,
+                .ssao_strength = 0.52f, .ssao_radius = fext * 0.08f > 0.25f ? fext * 0.08f : 0.25f,
+                .fog_start = fext * 0.65f, .fog_end = fext * 4.5f,
+                .sky_top = sky_t, .sky_horizon = sky_h,
+                .sky_stars = (sun_preset == 2),
+                .bloom_threshold = sun_preset == 2 ? 0.48f : 0.68f,
+                .bloom_intensity = sun_preset == 2 ? 0.80f : 0.45f,
+                .dither = 1, .palette = palette,
+            };
+            tty_postprocess(df, dfg, present_mode != TTY_PRESENT_PURE_ASCII ? dbg : NULL,
+                            (TtyPostBuffer){br, bgc, bb}, &dpopts);
+            fwrite(dg, 1, cnt, stdout);
+            fwrite(dfg, 3, cnt, stdout);
+            fwrite(dbg, 3, cnt, stdout);
+            frames_done++;
+        }
         free(dg); free(dd); free(dfg); free(dbg); free(sd); free(sf); free(sc);
         free(br); free(bgc); free(bb); free(loaded);
         return fflush(stdout) == EOF;

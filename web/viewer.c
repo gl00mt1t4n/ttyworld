@@ -34,6 +34,7 @@ static TtyTemporalHistory temporal_hist = {
 };
 static TtyScenePreset active_preset;
 static int has_preset;
+static TtyVertex moved_pos;
 static double shadow_depth[128 * 128];
 static ObjMesh models[2];
 static double model_extent[2] = {7.0, 7.0};
@@ -115,6 +116,16 @@ EXPORT(clear_preset) void clear_preset(void) {
     shadow_version = 0;
 }
 
+EXPORT(move_player) void move_player(double x, double y, double z,
+                                     double dx, double dy, double dz,
+                                     double radius, double step_h) {
+    moved_pos = tty_collide_move(current(), (TtyVertex){x, y, z},
+                                 (TtyVertex){dx, dy, dz}, radius, step_h);
+}
+EXPORT(moved_x) double moved_x(void) { return moved_pos.x; }
+EXPORT(moved_y) double moved_y(void) { return moved_pos.y; }
+EXPORT(moved_z) double moved_z(void) { return moved_pos.z; }
+
 EXPORT(render_shaped) void render_shaped(int cols, int rows, double aspect,
                                          double yaw, double pitch, double distance,
                                          double x, double y, double z,
@@ -123,7 +134,8 @@ EXPORT(render_shaped) void render_shaped(int cols, int rows, double aspect,
                                          int world_anchor, double time_phase,
                                          int taa_enabled, int use_neural,
                                          double style_slider, double style_strength,
-                                         int half_block, int present_mode) {
+                                         int half_block, int present_mode,
+                                         int palette, int dither) {
     if (cols <= 0 || rows <= 0 || cols > out_cells / rows || !(aspect > 0)) return;
     if (cols * TTY_SUB_X > cells / (rows * TTY_SUB_Y)) return;
     TtyMesh mesh = current();
@@ -134,16 +146,32 @@ EXPORT(render_shaped) void render_shaped(int cols, int rows, double aspect,
     /* preset: 0=day, 1=sunset (golden hour), 2=night; overridden when VLM preset loaded */
     double sun_x = -2.5, sun_y = 3.2, sun_z = -1.8;
     TtyLights lights = {.sun = {sun_x, sun_y, sun_z}, .ambient = 0.06, .direct = 0.60};
+    TtyPointLight lanterns[4];
+    double s_rad = model_extent[active] * 0.28;
+    if (s_rad < 0.8) s_rad = 0.8;
+    if (s_rad > 5.0) s_rad = 5.0;
+    double flick0 = 0.90 + 0.10 * sin(time_phase * 5.2);
+    double flick1 = 0.90 + 0.10 * sin(time_phase * 4.7 + 1.9);
     if (has_preset) {
         lights = active_preset.lights;
         sun_x = lights.sun.x; sun_y = lights.sun.y; sun_z = lights.sun.z;
     } else if (preset == 1) {
         sun_x = -4.0; sun_y = 1.05; sun_z = -2.2;
+        lanterns[0] = (TtyPointLight){{-s_rad, 0.4, -s_rad}, 1.8 * flick0, {255, 175, 70}};
+        lanterns[1] = (TtyPointLight){{ s_rad, 0.4, -s_rad}, 1.8 * flick1, {255, 175, 70}};
+        lanterns[2] = (TtyPointLight){{-s_rad, 0.6,  s_rad * 0.5}, 1.4 * flick1, {255, 165, 65}};
+        lanterns[3] = (TtyPointLight){{ s_rad, 0.6,  s_rad * 0.5}, 1.4 * flick0, {255, 165, 65}};
         lights = (TtyLights){.sun = {sun_x, sun_y, sun_z}, .ambient = 0.05, .direct = 0.56,
-                             .lamp = {0.0, 0.8, 0.0}, .lamp_power = 0.8};
+                             .lamp = {0.0, 0.8, 0.0}, .lamp_power = 0.8,
+                             .extra_lamps = lanterns, .extra_lamp_count = 4};
     } else if (preset == 2) {
+        lanterns[0] = (TtyPointLight){{-s_rad, 0.5, -s_rad}, 4.2 * flick0, {255, 170, 65}};
+        lanterns[1] = (TtyPointLight){{ s_rad, 0.5, -s_rad}, 4.2 * flick1, {255, 170, 65}};
+        lanterns[2] = (TtyPointLight){{-s_rad, 0.8,  s_rad * 0.5}, 3.6 * flick1, {255, 160, 60}};
+        lanterns[3] = (TtyPointLight){{ s_rad, 0.8,  s_rad * 0.5}, 3.6 * flick0, {255, 160, 60}};
         lights = (TtyLights){.sun = {0.0, 1.0, 0.0}, .ambient = 0.04, .direct = 0.0,
-                             .lamp = {0.0, 1.2, -0.8}, .lamp_power = 5.0};
+                             .lamp = {0.0, 1.2, -0.8}, .lamp_power = 4.0,
+                             .extra_lamps = lanterns, .extra_lamp_count = 4};
     }
 
     const TtySunPass *sun_ptr = NULL;
@@ -200,6 +228,8 @@ EXPORT(render_shaped) void render_shaped(int cols, int rows, double aspect,
         if (has_preset) {
             popts = active_preset.post;
             popts.ssao_radius = ext * 0.08f > 0.25f ? ext * 0.08f : 0.25f;
+            popts.dither = dither;
+            popts.palette = palette;
         } else {
             popts = (TtyPostOptions){
                 .enable_ssao = 1,
@@ -218,6 +248,8 @@ EXPORT(render_shaped) void render_shaped(int cols, int rows, double aspect,
                 .sky_stars = (preset == 2),
                 .bloom_threshold = preset == 2 ? 0.48f : 0.68f,
                 .bloom_intensity = preset == 2 ? 0.80f : 0.45f,
+                .dither = dither,
+                .palette = palette,
             };
         }
         TtyRGB *post_bg = (dual_color && present_mode != TTY_PRESENT_PURE_ASCII) ? out_bg : NULL;

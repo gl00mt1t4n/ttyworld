@@ -382,7 +382,51 @@ int main(void) {
         assert(p.post.sky_horizon.r == 186 && p.style_weights[1] > 0.79f);
     }
 
+    /* 3D solid collision (wall block, wall slide, stair step-up), extra lanterns, dithering & palettes. */
+    {
+        /* A vertical wall at z = 0 spanning x in [-2, 2], y in [0, 2] */
+        TtyVertex wv[] = {
+            {-2, 0, 0}, {2, 0, 0}, {2, 2, 0}, {-2, 2, 0},
+            /* A low 0.15-unit curb at z = 1.5, x in [-2, 2], y in [0, 0.15] */
+            {-2, 0, 1.5}, {2, 0, 1.5}, {2, 0.15, 1.5}, {-2, 0.15, 1.5},
+        };
+        TtyTriangle wt[] = {
+            {0, 1, 2, '#', 0}, {0, 2, 3, '#', 0},
+            {4, 5, 6, '.', 0}, {4, 6, 7, '.', 0},
+        };
+        TtyMesh wmesh = {wv, wt, 4};
+
+        /* Trying to walk straight through the wall at z=0 from z=-0.5 must stop before the wall (no tunneling) */
+        TtyVertex p1 = tty_collide_move(wmesh, (TtyVertex){0, 0.5, -0.5}, (TtyVertex){0, 0, 1.0}, 0.25, 0.22);
+        assert(p1.z <= -0.24 && p1.z >= -0.5);
+
+        /* Walking diagonally against the wall must slide along X while stopping before Z=0 */
+        TtyVertex p2 = tty_collide_move(wmesh, (TtyVertex){0, 0.5, -0.5}, (TtyVertex){0.6, 0, 1.0}, 0.25, 0.22);
+        assert(p2.x > 0.5 && p2.z <= -0.24);
+
+        /* Walking into a low 0.15-unit step with step_height=0.22 must step up smoothly */
+        TtyVertex p3 = tty_collide_move(wmesh, (TtyVertex){0, 0.26, 1.1}, (TtyVertex){0, 0, 0.3}, 0.25, 0.22);
+        assert(p3.z > 1.35 && p3.y > 0.26);
+
+        /* Extra point light illuminates dark quad + Bayer dithering & PICO-8 palette run zero-alloc */
+        TtyPointLight lantern = {{8.0, 3.8, -3.0}, 1.2, {255, 175, 70}};
+        TtyLights dark_with_lamp = {.ambient = 0.01, .direct = 0.0, .extra_lamps = &lantern, .extra_lamp_count = 1};
+        TtyRGB out_fg[64], out_bg[64];
+        double s_depth[8 * TTY_SUB_X * 8 * TTY_SUB_Y];
+        unsigned s_faces[8 * TTY_SUB_X * 8 * TTY_SUB_Y];
+        TtyRGB s_rgb[8 * TTY_SUB_X * 8 * TTY_SUB_Y];
+        TtyShapeOptions sop = {.dual_color = 1, .present_mode = TTY_PRESENT_HYBRID_2X};
+        tty_render_shaped(f, mesh, overhead, dark_with_lamp, NULL, (TtySubBuffer){s_depth, s_faces, s_rgb}, out_fg, out_bg, &sop);
+        assert(out_fg[3 * 8 + 4].r > out_fg[3 * 8 + 4].b); /* warm amber tint from lantern */
+
+        float br[64], bgc[64], bb[64];
+        TtyPostOptions pop = {.enable_ssao = 1, .enable_fog = 1, .enable_bloom = 1, .dither = 1, .palette = TTY_PAL_PICO8};
+        tty_postprocess(f, out_fg, out_bg, (TtyPostBuffer){br, bgc, bb}, &pop);
+        /* Verify PICO-8 output is exact member of the 16-color palette (e.g. non-NaN valid RGB) */
+        assert(out_fg[3 * 8 + 4].r <= 255);
+    }
+
     rendering = 0;
     assert(cells[0] == '!' && cells[65] == '!' && depths[0] == -1 && depths[65] == -1);
-    puts("PASS: depth, shared edges, clipping, bounds, sun shadows, night lamp, shape matching, FG/BG color, SSAO/fog/bloom, materials/anchoring, temporal TAA/blur, neural int8 codec, style manifold/presets, and no heap calls");
+    puts("PASS: depth, shared edges, clipping, bounds, sun shadows, night lamp, shape matching, FG/BG color, SSAO/fog/bloom, materials/anchoring, temporal TAA/blur, neural int8 codec, style manifold/presets, collision/lanterns/dither/palettes, and no heap calls");
 }

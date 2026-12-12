@@ -74,13 +74,31 @@ static char shade(TtyFrame f, const Shading *s, int x, int y, double depth, size
                           (sqrt(d2) * (1 + d2));
     }
     double base = s->lights.ambient + direct;
-    if (s->rgb) s->rgb[i] = (TtyRGB){255*fmin(1, 0.25 + base + lamp),
-                                      255*fmin(1, 0.30 + base + 0.6*lamp),
-                                      255*fmin(1, 0.40 + base + 0.25*lamp)};
+    double er = 0.0, eg = 0.0, eb = 0.0, elum = 0.0;
+    if (s->lights.extra_lamps && s->lights.extra_lamp_count > 0) {
+        for (int li = 0; li < s->lights.extra_lamp_count; ++li) {
+            const TtyPointLight *pl = &s->lights.extra_lamps[li];
+            if (pl->power <= 0.0) continue;
+            TtyVertex l = sub(pl->pos, p);
+            double d2 = dot(l, l);
+            if (d2 > 0.0) {
+                double contrib = pl->power * fmax(0.0, dot(s->normal, l)) / (sqrt(d2) * (1.0 + d2));
+                if (contrib > 0.0) {
+                    er += contrib * (pl->color.r * (1.0 / 255.0));
+                    eg += contrib * (pl->color.g * (1.0 / 255.0));
+                    eb += contrib * (pl->color.b * (1.0 / 255.0));
+                    elum += contrib;
+                }
+            }
+        }
+    }
+    if (s->rgb) s->rgb[i] = (TtyRGB){(unsigned char)(255*fmin(1, 0.25 + base + lamp + er)),
+                                     (unsigned char)(255*fmin(1, 0.30 + base + 0.6*lamp + eg)),
+                                     (unsigned char)(255*fmin(1, 0.40 + base + 0.25*lamp + eb))};
     if (s->lights.glyph_ramp)
-        return s->lights.glyph_ramp[(int)(fmin(1, base + lamp) * 255 + 0.5)];
+        return s->lights.glyph_ramp[(int)(fmin(1, base + lamp + elum) * 255 + 0.5)];
     const char ramp[] = ".:-=+*#%@";
-    return ramp[(int)(fmin(1, base + lamp) * (sizeof ramp - 2) + 0.5)];
+    return ramp[(int)(fmin(1, base + lamp + elum) * (sizeof ramp - 2) + 0.5)];
 }
 
 void tty_clear(TtyFrame frame) {
@@ -951,24 +969,34 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
                 unsigned ft = td > 0.0 ? sbuf.faces[it] : ~0u;
                 unsigned fb = bd > 0.0 ? sbuf.faces[ib] : ~0u;
 
-                /* Apply subtle material color tint to top & bottom halves. */
+                /* Apply subtle material color tint (+ animated water sky-reflection shimmer). */
                 if (ft < mesh.count && mesh.triangles[ft].material > TTY_MAT_DEFAULT &&
                     mesh.triangles[ft].material <= TTY_MAT_ATMO) {
-                    TtyRGB tint = k_mat_tints[mesh.triangles[ft].material];
+                    unsigned m0 = mesh.triangles[ft].material;
+                    TtyRGB tint = k_mat_tints[m0];
                     ct = (TtyRGB){
                         (unsigned char)((ct.r * 3u + (ct.r * tint.r) / 255u) >> 2),
                         (unsigned char)((ct.g * 3u + (ct.g * tint.g) / 255u) >> 2),
                         (unsigned char)((ct.b * 3u + (ct.b * tint.b) / 255u) >> 2),
                     };
+                    if (m0 == TTY_MAT_WATER && use_sky) {
+                        float wave = 0.16f + 0.08f * (float)sin((double)(cx * 0.6f + cy * 1.1f + opts->time_phase * 2.8f));
+                        ct = lerp_rgb(ct, opts->sky_horizon, wave);
+                    }
                 }
                 if (fb < mesh.count && mesh.triangles[fb].material > TTY_MAT_DEFAULT &&
                     mesh.triangles[fb].material <= TTY_MAT_ATMO) {
-                    TtyRGB tint = k_mat_tints[mesh.triangles[fb].material];
+                    unsigned m1 = mesh.triangles[fb].material;
+                    TtyRGB tint = k_mat_tints[m1];
                     cb = (TtyRGB){
                         (unsigned char)((cb.r * 3u + (cb.r * tint.r) / 255u) >> 2),
                         (unsigned char)((cb.g * 3u + (cb.g * tint.g) / 255u) >> 2),
                         (unsigned char)((cb.b * 3u + (cb.b * tint.b) / 255u) >> 2),
                     };
+                    if (m1 == TTY_MAT_WATER && use_sky) {
+                        float wave = 0.16f + 0.08f * (float)sin((double)(cx * 0.6f + (cy + 0.5f) * 1.1f + opts->time_phase * 2.8f));
+                        cb = lerp_rgb(cb, opts->sky_horizon, wave);
+                    }
                 }
 
                 if (pmode == TTY_PRESENT_PIXELS_2X) {
@@ -1529,6 +1557,71 @@ void tty_postprocess(TtyFrame frame, TtyRGB *fg_rgb, TtyRGB *bg_rgb,
             }
         }
     }
+
+    /* 4. Bayer 4x4 ordered dithering & curated retro color palettes. */
+    if ((opts->dither || opts->palette > TTY_PAL_DEFAULT) && (fg_rgb || bg_rgb)) {
+        static const float bayer4[4][4] = {
+            {-0.46875f,  0.03125f, -0.34375f,  0.15625f},
+            { 0.28125f, -0.21875f,  0.40625f, -0.09375f},
+            {-0.28125f,  0.21875f, -0.40625f,  0.09375f},
+            { 0.46875f, -0.03125f,  0.34375f, -0.15625f},
+        };
+        static const TtyRGB pico8[16] = {
+            {0,0,0}, {29,43,83}, {126,37,83}, {0,135,81},
+            {171,82,54}, {95,87,79}, {194,195,199}, {255,241,232},
+            {255,0,77}, {255,163,0}, {255,236,39}, {0,228,54},
+            {41,173,255}, {131,118,156}, {255,119,168}, {255,204,170},
+        };
+        static const TtyRGB ramps[4][4] = {
+            /* 1: Golden Sandstone */
+            {{18,12,16}, {98,58,42}, {196,136,84}, {252,232,190}},
+            /* 2: Moonlit Indigo */
+            {{6,10,24}, {28,46,88}, {96,132,186}, {214,232,255}},
+            /* 3: Amber CRT */
+            {{8,4,0}, {104,52,4}, {218,132,18}, {255,224,128}},
+            /* 4: Blueprint */
+            {{8,22,52}, {22,68,134}, {82,162,224}, {232,248,255}},
+        };
+        const int pal = opts->palette;
+        const float d_amp = pal == TTY_PAL_PICO8 ? 0.10f : (opts->dither ? 0.045f : 0.0f);
+
+        for (int y = 0; y < height; ++y) {
+            const size_t row = (size_t)y * (size_t)width;
+            for (int x = 0; x < width; ++x) {
+                const size_t i = row + (size_t)x;
+                const float bv = bayer4[y & 3][x & 3] * d_amp;
+                for (int pass = 0; pass < 2; ++pass) {
+                    TtyRGB *buf = (pass == 0) ? fg_rgb : bg_rgb;
+                    if (!buf) continue;
+                    TtyRGB c = buf[i];
+                    float r = clamp01(c.r * (1.0f / 255.0f) + bv);
+                    float g = clamp01(c.g * (1.0f / 255.0f) + bv);
+                    float b = clamp01(c.b * (1.0f / 255.0f) + bv);
+                    if (pal >= TTY_PAL_SANDSTONE && pal <= TTY_PAL_BLUEPRINT) {
+                        float l = clamp01(0.299f * r + 0.587f * g + 0.114f * b);
+                        float t = l * 3.0f;
+                        int idx0 = (int)t;
+                        if (idx0 > 2) idx0 = 2;
+                        float frac = t - (float)idx0;
+                        buf[i] = lerp_rgb(ramps[pal - 1][idx0], ramps[pal - 1][idx0 + 1], frac);
+                    } else if (pal == TTY_PAL_PICO8) {
+                        int best = 0;
+                        float best_d = 1e30f;
+                        for (int k = 0; k < 16; ++k) {
+                            float dr = r - pico8[k].r * (1.0f / 255.0f);
+                            float dg = g - pico8[k].g * (1.0f / 255.0f);
+                            float db = b - pico8[k].b * (1.0f / 255.0f);
+                            float dist = 0.299f * dr * dr + 0.587f * dg * dg + 0.114f * db * db;
+                            if (dist < best_d) { best_d = dist; best = k; }
+                        }
+                        buf[i] = pico8[best];
+                    } else {
+                        buf[i] = to_rgb(r, g, b);
+                    }
+                }
+            }
+        }
+    }
 }
 
 void tty_temporal(TtyFrame frame, TtyView view, TtyRGB *fg_rgb, TtyRGB *bg_rgb,
@@ -1873,4 +1966,119 @@ int tty_parse_preset(TtyScenePreset *out, const char *json, size_t size) {
     if (c.p != c.end || !seen_any) return 0;
     *out = tmp;
     return 1;
+}
+
+/* Closest point on triangle ABC to point P (Ericson, Real-Time Collision Detection). */
+static TtyVertex closest_point_tri(TtyVertex p, TtyVertex a, TtyVertex b, TtyVertex c) {
+    TtyVertex ab = sub(b, a), ac = sub(c, a), ap = sub(p, a);
+    double d1 = dot(ab, ap), d2 = dot(ac, ap);
+    if (d1 <= 0.0 && d2 <= 0.0) return a;
+
+    TtyVertex bp = sub(p, b);
+    double d3 = dot(ab, bp), d4 = dot(ac, bp);
+    if (d3 >= 0.0 && d4 <= d3) return b;
+
+    double vc = d1 * d4 - d3 * d2;
+    if (vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0) {
+        double v = d1 / (d1 - d3);
+        return (TtyVertex){a.x + v * ab.x, a.y + v * ab.y, a.z + v * ab.z};
+    }
+
+    TtyVertex cp = sub(p, c);
+    double d5 = dot(ab, cp), d6 = dot(ac, cp);
+    if (d6 >= 0.0 && d5 <= d6) return c;
+
+    double vb = d5 * d2 - d1 * d6;
+    if (vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0) {
+        double w = d2 / (d2 - d6);
+        return (TtyVertex){a.x + w * ac.x, a.y + w * ac.y, a.z + w * ac.z};
+    }
+
+    double va = d3 * d6 - d5 * d4;
+    if (va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0) {
+        double w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        return (TtyVertex){b.x + w * (c.x - b.x), b.y + w * (c.y - b.y), b.z + w * (c.z - b.z)};
+    }
+
+    double denom = 1.0 / (va + vb + vc);
+    double v = vb * denom, w = vc * denom;
+    return (TtyVertex){
+        a.x + ab.x * v + ac.x * w,
+        a.y + ab.y * v + ac.y * w,
+        a.z + ab.z * v + ac.z * w,
+    };
+}
+
+static int sphere_hits_mesh(TtyMesh mesh, TtyVertex p, double radius) {
+    const double r2 = radius * radius;
+    const double px_lo = p.x - radius, px_hi = p.x + radius;
+    const double py_lo = p.y - radius, py_hi = p.y + radius;
+    const double pz_lo = p.z - radius, pz_hi = p.z + radius;
+    for (size_t i = 0; i < mesh.count; ++i) {
+        TtyTriangle t = mesh.triangles[i];
+        TtyVertex a = mesh.vertices[t.a];
+        TtyVertex b = mesh.vertices[t.b];
+        TtyVertex c = mesh.vertices[t.c];
+        /* Fast AABB reject skips 99%+ of triangles in 6 comparisons. */
+        double max_x = fmax(a.x, fmax(b.x, c.x));
+        if (max_x < px_lo) continue;
+        double min_x = fmin(a.x, fmin(b.x, c.x));
+        if (min_x > px_hi) continue;
+        double max_z = fmax(a.z, fmax(b.z, c.z));
+        if (max_z < pz_lo) continue;
+        double min_z = fmin(a.z, fmin(b.z, c.z));
+        if (min_z > pz_hi) continue;
+        double max_y = fmax(a.y, fmax(b.y, c.y));
+        if (max_y < py_lo) continue;
+        double min_y = fmin(a.y, fmin(b.y, c.y));
+        if (min_y > py_hi) continue;
+
+        TtyVertex q = closest_point_tri(p, a, b, c);
+        TtyVertex d = sub(p, q);
+        if (dot(d, d) < r2) return 1;
+    }
+    return 0;
+}
+
+TtyVertex tty_collide_move(TtyMesh mesh, TtyVertex pos, TtyVertex delta,
+                           double radius, double step_height) {
+    if (radius <= 0.0 || mesh.count == 0) {
+        return (TtyVertex){pos.x + delta.x, pos.y + delta.y, pos.z + delta.z};
+    }
+    double max_step = radius * 0.45;
+    double dist = sqrt(delta.x * delta.x + delta.y * delta.y + delta.z * delta.z);
+    int steps = (dist > max_step && max_step > 1e-6) ? (int)(dist / max_step) + 1 : 1;
+    if (steps > 16) steps = 16;
+    double inv = 1.0 / (double)steps;
+    TtyVertex step = {delta.x * inv, delta.y * inv, delta.z * inv};
+
+    TtyVertex cur = pos;
+    for (int s = 0; s < steps; ++s) {
+        /* Try X with optional stair step-up */
+        if (step.x != 0.0) {
+            TtyVertex nx = {cur.x + step.x, cur.y, cur.z};
+            if (!sphere_hits_mesh(mesh, nx, radius)) {
+                cur = nx;
+            } else if (step_height > 0.0) {
+                TtyVertex up = {cur.x + step.x, cur.y + step_height, cur.z};
+                if (!sphere_hits_mesh(mesh, up, radius)) cur = up;
+            }
+        }
+        /* Try Z with optional stair step-up */
+        if (step.z != 0.0) {
+            TtyVertex nz = {cur.x, cur.y, cur.z + step.z};
+            if (!sphere_hits_mesh(mesh, nz, radius)) {
+                cur = nz;
+            } else if (step_height > 0.0) {
+                TtyVertex up = {cur.x, cur.y + step_height, cur.z + step.z};
+                if (!sphere_hits_mesh(mesh, up, radius)) cur = up;
+            }
+        }
+        /* Try Y (Space up / Shift down) */
+        if (step.y != 0.0) {
+            TtyVertex ny = {cur.x, cur.y + step.y, cur.z};
+            if (!sphere_hits_mesh(mesh, ny, radius)) cur = ny;
+        }
+    }
+    return cur;
 }

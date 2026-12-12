@@ -38,9 +38,16 @@ void tty_draw(TtyFrame frame, TtyMesh mesh, TtyView view);
 
 typedef struct { unsigned char r, g, b; } TtyRGB;
 typedef struct {
+    TtyVertex pos;
+    double power;
+    TtyRGB color;
+} TtyPointLight;
+typedef struct {
     TtyVertex sun, lamp; /* Direction toward sun; position of lamp. */
     double ambient, direct, lamp_power; /* Nonnegative. */
     const char *glyph_ramp; /* Optional 256-entry brightness lookup. */
+    const TtyPointLight *extra_lamps; /* Optional array of additional point lights. */
+    int extra_lamp_count;
 } TtyLights;
 typedef struct {
     double *depth; /* Caller-owned size * size cells. */
@@ -120,6 +127,15 @@ typedef struct {
     float *bloom_b;
 } TtyPostBuffer;
 
+typedef enum {
+    TTY_PAL_DEFAULT   = 0,
+    TTY_PAL_SANDSTONE = 1,
+    TTY_PAL_MOONLIT   = 2,
+    TTY_PAL_AMBER_CRT = 3,
+    TTY_PAL_BLUEPRINT = 4,
+    TTY_PAL_PICO8     = 5,
+} TtyPalette;
+
 typedef struct {
     int enable_ssao;       /* 1: depth-buffer ambient occlusion in crevices. */
     int enable_fog;        /* 1: distance fog + vertical sky gradient. */
@@ -133,6 +149,8 @@ typedef struct {
     int sky_stars;         /* 1: sparse star/atmosphere glyphs in empty sky. */
     float bloom_threshold; /* Luminance cutoff [0, 1], e.g. 0.72 */
     float bloom_intensity; /* Halo glow gain, e.g. 0.55 */
+    int dither;            /* 1: Bayer 4x4 ordered dithering on shading & palettes. */
+    int palette;           /* TtyPalette (0 = full RGB, 1..5 = curated retro palettes). */
 } TtyPostOptions;
 
 /* Pure screen-space SSAO, distance fog, sky gradient, and ASCII bloom.
@@ -178,5 +196,10 @@ void tty_style_weights_from_slider(float slider, float out[4]);
 /* Parse a JSON scene preset strictly with zero heap allocations.
    Returns 1 on success; returns 0 on malformed/out-of-range input leaving *out unchanged. */
 int tty_parse_preset(TtyScenePreset *out, const char *json, size_t size);
+
+/* Solid 3D sphere-vs-mesh collision with axis sliding & stair step-up.
+   Prevents clipping inside walls/columns/plinths on any OBJ mesh. Zero allocations. */
+TtyVertex tty_collide_move(TtyMesh mesh, TtyVertex pos, TtyVertex delta,
+                           double radius, double step_height);
 
 #endif
