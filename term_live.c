@@ -114,6 +114,7 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent) {
     int taa_on = 1;
     int atmo_on = 1;
     int half_block = 0;
+    int present_mode = TTY_PRESENT_HYBRID_2X; /* Option 4 default */
     int auto_orbit = 0;
     int shadow_dirty = 1;
     TtySunPass cached_sun;
@@ -131,6 +132,7 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent) {
 
     static const char *const preset_names[3] = {"Day", "Sunset", "Night"};
     static const char *const style_names[5] = {"Neutral", "Blueprint", "Painterly", "Cyberpunk", "Roguelike"};
+    static const char *const mode_names[4] = {"Classic", "Hybrid2x", "Pixels2x", "PureASCII"};
 
     double t_start = mono_sec();
     double last_t = t_start;
@@ -216,6 +218,14 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent) {
                 else if (c == 'n' || c == 'N') use_neural = !use_neural;
                 else if (c == 't' || c == 'T') { taa_on = !taa_on; hist.prev_width = 0; }
                 else if (c == 'b' || c == 'B') half_block = !half_block;
+                else if (c == 'm' || c == 'M') {
+                    /* Cycle: Hybrid2x (1) -> PureASCII (3) -> Pixels2x (2) -> Classic (0) */
+                    present_mode = present_mode == TTY_PRESENT_HYBRID_2X ? TTY_PRESENT_PURE_ASCII
+                                 : present_mode == TTY_PRESENT_PURE_ASCII ? TTY_PRESENT_PIXELS_2X
+                                 : present_mode == TTY_PRESENT_PIXELS_2X ? TTY_PRESENT_SHAPED
+                                 : TTY_PRESENT_HYBRID_2X;
+                    hist.prev_width = 0;
+                }
                 else if (c == 'g' || c == 'G') atmo_on = !atmo_on;
             }
         }
@@ -288,6 +298,7 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent) {
             .style_strength = style_mode > 0 ? 0.85f : 0.0f,
             .sky_gradient = atmo_on, .sky_top = sky_top, .sky_horizon = sky_hor,
             .half_block = half_block,
+            .present_mode = present_mode,
         };
         if (style_mode > 0) tty_style_weights_from_slider((float)(style_mode - 1), sopts.style_weights);
 
@@ -306,15 +317,17 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent) {
                 .bloom_threshold = preset == 2 ? 0.48f : 0.68f,
                 .bloom_intensity = preset == 2 ? 0.80f : 0.45f,
             };
-            tty_postprocess(frame, fg, bg, pbuf, &popts);
+            TtyRGB *post_bg = (present_mode != TTY_PRESENT_PURE_ASCII) ? bg : NULL;
+            tty_postprocess(frame, fg, post_bg, pbuf, &popts);
         }
 
         if (taa_on) {
             TtyTemporalOptions topts = {
                 .hysteresis = 0.58f, .color_blend = 0.42f,
-                .motion_thresh = 3.2f, .enable_blur = 1,
+                .motion_thresh = 3.2f, .enable_blur = (present_mode != TTY_PRESENT_PIXELS_2X),
             };
-            tty_temporal(frame, view, fg, bg, &hist, &topts);
+            TtyRGB *taa_bg = (present_mode != TTY_PRESENT_PURE_ASCII) ? bg : NULL;
+            tty_temporal(frame, view, fg, taa_bg, &hist, &topts);
         }
 
         /* Fast zero-snprintf ANSI frame assembly with run-length color elision. */
@@ -354,9 +367,9 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent) {
         size_t pos = (size_t)(p - out_buf);
         pos += (size_t)snprintf(
             out_buf + pos, out_cap - pos,
-            "\033[0m\n\033[K\033[7m ttyworld \033[0m %s | %s | %.0ffps | %s | %s | HB:%s | WASD:move E/C:up/dn Mouse/IJKL/Arrows:look Tab:mode B:halfblk X:style Q:quit",
-            label, walk_mode ? "WALK" : "ORBIT", fps,
-            preset_names[preset], style_names[style_mode], half_block ? "On" : "Off");
+            "\033[0m\n\033[K\033[7m ttyworld \033[0m %s | %s | %.0ffps | %s | %s | M:mode WASD:move Mouse/Arrows:look Tab:walk/orbit 1-3:time X:style Q:quit",
+            label, mode_names[present_mode], fps,
+            preset_names[preset], style_names[style_mode]);
 
         ssize_t written = write(STDOUT_FILENO, out_buf, pos);
         (void)written;

@@ -35,12 +35,19 @@ let floor;
 
 const probe = globalThis.ttyworldProbe;
 const now = () => performance.now();
-let renderMode = probe ? 'contours' : (new URLSearchParams(location.search).get('mode') === 'contours' ? 'contours' : 'shaped');
+let renderMode = probe ? 'contours' : (new URLSearchParams(location.search).get('mode') || 'hybrid2x');
 modeSelect.value = renderMode;
+function isCanvasMode(m) { return m !== 'contours'; }
+function presentCodeFor(m) {
+  if (m === 'hybrid2x') return 1;
+  if (m === 'pixels2x') return 2;
+  if (m === 'pure_ascii') return 3;
+  return 0;
+}
 function syncSurface() {
-  const isShaped = renderMode === 'shaped';
-  view.hidden = isShaped;
-  canvas.hidden = !isShaped;
+  const useCanvas = isCanvasMode(renderMode);
+  view.hidden = useCanvas;
+  canvas.hidden = !useCanvas;
 }
 syncSurface();
 
@@ -99,7 +106,7 @@ function draw(time) {
     move(camera, active('w')-active('s'), active('d')-active('a'), seconds, ground);
     currentTime = time;
   } else currentTime = undefined;
-  const surface = renderMode === 'shaped' ? canvas : view;
+  const surface = isCanvasMode(renderMode) ? canvas : view;
   const width = surface.clientWidth, height = surface.clientHeight;
   if (!width || !height) return;
   const fontFamily = getComputedStyle(view).fontFamily;
@@ -107,7 +114,7 @@ function draw(time) {
   const advance = measure.measureText('-').width;
   const {yaw, pitch, distance, x, y, z} = camera;
 
-  if (renderMode === 'shaped') {
+  if (isCanvasMode(renderMode)) {
     const outLimit = wasm.out_cell_limit();
     measure.font = `600 ${shapedCellPx}px ${fontFamily}`;
     const baseAdvance = measure.measureText('M').width;
@@ -129,7 +136,7 @@ function draw(time) {
                        timePreset, Number(atmoEnabled), 1, 1,
                        Number(anchorEnabled), (time || performance.now()) * 0.001,
                        Number(taaEnabled), useNeural, stylePos, styleMix,
-                       Number(halfBlockEnabled));
+                       Number(halfBlockEnabled), presentCodeFor(renderMode));
     const buf = wasm.memory.buffer;
     const count = cols * rows;
     const glyphs = new Uint8Array(buf, wasm.glyphs_ptr(), count);
@@ -382,7 +389,7 @@ try {
   }
   const initial = new URLSearchParams(location.search).get('scene') || 'taj_mahal_hd';
   await choose(probe?.scene ?? initial);
-  if (!probe && selected === 'purdue') (renderMode === 'shaped' ? canvas : view).focus({preventScroll: true});
+  if (!probe && selected === 'purdue') (isCanvasMode(renderMode) ? canvas : view).focus({preventScroll: true});
   if (probe) probe.draw = pose => {
     cancelAnimationFrame(pending);
     camera = {...pose};

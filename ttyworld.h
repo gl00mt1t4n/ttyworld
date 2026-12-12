@@ -71,6 +71,13 @@ typedef struct {
     TtyRGB *rgb;     /* Caller-owned (width*2) * (height*4) sub-sample RGB. */
 } TtySubBuffer;
 
+typedef enum {
+    TTY_PRESENT_SHAPED     = 0, /* Classic PR-7 shape-matched ASCII. */
+    TTY_PRESENT_HYBRID_2X  = 1, /* Option 4: 2x vertical half-block edges + calm tonal ASCII. */
+    TTY_PRESENT_PIXELS_2X  = 2, /* Option 2: Pure 2x vertical half-block pixels (no symbols). */
+    TTY_PRESENT_PURE_ASCII = 3, /* Option 1: Brightened pure ASCII ink on calm sky BG. */
+} TtyPresentMode;
+
 typedef struct {
     int dual_color;   /* 1: solve joint (glyph, fg, bg); 0: fixed bg_color. */
     int crease_boost; /* 1: reinforce depth/face silhouettes with strokes. */
@@ -84,6 +91,7 @@ typedef struct {
     TtyRGB sky_top;   /* Sky color at top of frame (used when sky_gradient == 1). */
     TtyRGB sky_horizon; /* Sky color at bottom/horizon (used when sky_gradient == 1). */
     int half_block;   /* 1: emit TTY_GLYPH_HALF_TOP/BOT ('▀'/'▄') on horizontal edges. */
+    int present_mode; /* TtyPresentMode (default 0 = TTY_PRESENT_SHAPED). */
 } TtyShapeOptions;
 
 /* Deterministic triplanar world-space hash with distance-based power-of-2 LOD. */

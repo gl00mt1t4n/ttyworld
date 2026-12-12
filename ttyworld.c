@@ -385,8 +385,101 @@ void tty_solve_shapes(TtyFrame frame, TtySubBuffer sub,
 
             if (occ == 0) {
                 if (frame.glyphs) frame.glyphs[idx] = ' ';
-                if (fg_rgb) fg_rgb[idx] = row_bg;
-                if (bg_rgb) bg_rgb[idx] = row_bg;
+                if (opts && opts->present_mode == TTY_PRESENT_PURE_ASCII) {
+                    TtyRGB dark_sky = to_rgb(r_bg_r * 0.45f, r_bg_g * 0.45f, r_bg_b * 0.45f);
+                    if (fg_rgb) fg_rgb[idx] = dark_sky;
+                    if (bg_rgb) bg_rgb[idx] = dark_sky;
+                } else {
+                    if (fg_rgb) fg_rgb[idx] = row_bg;
+                    if (bg_rgb) bg_rgb[idx] = row_bg;
+                }
+                continue;
+            }
+
+            /* New presentation modes: Hybrid 2x (Option 4), 2x Pixels (Option 2), Pure ASCII (Option 1). */
+            const int pmode = opts ? opts->present_mode : TTY_PRESENT_SHAPED;
+            if (pmode != TTY_PRESENT_SHAPED && !(opts && opts->use_neural)) {
+                /* Compute exact 4-sample anti-aliased top-half & bottom-half RGB. */
+                float tr = (sr[0] + sr[1] + sr[2] + sr[3]) * 0.25f;
+                float tg = (sg[0] + sg[1] + sg[2] + sg[3]) * 0.25f;
+                float tb = (sb[0] + sb[1] + sb[2] + sb[3]) * 0.25f;
+                float br2 = (sr[4] + sr[5] + sr[6] + sr[7]) * 0.25f;
+                float bg2 = (sg[4] + sg[5] + sg[6] + sg[7]) * 0.25f;
+                float bb2 = (sb[4] + sb[5] + sb[6] + sb[7]) * 0.25f;
+
+                if (pmode == TTY_PRESENT_PIXELS_2X) {
+                    if (frame.glyphs) frame.glyphs[idx] = TTY_GLYPH_HALF_TOP;
+                    if (fg_rgb) fg_rgb[idx] = to_rgb(tr, tg, tb);
+                    if (bg_rgb) bg_rgb[idx] = to_rgb(br2, bg2, bb2);
+                    continue;
+                }
+
+                if (pmode == TTY_PRESENT_PURE_ASCII) {
+                    const float inv_occ = 1.0f / (float)occ;
+                    const float mr = occ_r * inv_occ;
+                    const float mg = occ_g * inv_occ;
+                    const float mb = occ_b * inv_occ;
+                    const float ml = 0.299f * mr + 0.587f * mg + 0.114f * mb;
+                    static const char pure_ramp[] = " .',:-~=+*#%@";
+                    char g_out;
+                    if (occ < 8) {
+                        g_out = tty_edge_lut[occ_mask];
+                    } else {
+                        int ri = 1 + (int)(clamp01(ml) * (float)(sizeof(pure_ramp) - 3) + 0.5f);
+                        g_out = pure_ramp[ri];
+                    }
+                    if (frame.glyphs) frame.glyphs[idx] = g_out;
+                    if (fg_rgb) fg_rgb[idx] = to_rgb(mr * 1.38f, mg * 1.38f, mb * 1.38f);
+                    if (bg_rgb) bg_rgb[idx] = to_rgb(r_bg_r * 0.45f, r_bg_g * 0.45f, r_bg_b * 0.45f);
+                    continue;
+                }
+
+                /* TTY_PRESENT_HYBRID_2X (Option 4): 2x half-blocks on silhouettes & vertical
+                   depth/color splits; calm delicate tonal ASCII on smooth interiors. */
+                double td = 0.0, bd = 0.0;
+                for (int k = 0; k < 4; ++k) if (sd[k] > td) td = sd[k];
+                for (int k = 4; k < 8; ++k) if (sd[k] > bd) bd = sd[k];
+                double dmax = td > bd ? td : bd;
+                int v_split = (occ < 8) || (dmax > 0.0 && fabs(td - bd) > 0.045 * dmax);
+                float cdiff = abs_f(tr - br2) + abs_f(tg - bg2) + abs_f(tb - bb2);
+                if (v_split || cdiff > 0.16f) {
+                    if (frame.glyphs) frame.glyphs[idx] = TTY_GLYPH_HALF_TOP;
+                    if (fg_rgb) fg_rgb[idx] = to_rgb(tr, tg, tb);
+                    if (bg_rgb) bg_rgb[idx] = to_rgb(br2, bg2, bb2);
+                    continue;
+                }
+                const float mr = (tr + br2) * 0.5f;
+                const float mg = (tg + bg2) * 0.5f;
+                const float mb = (tb + bb2) * 0.5f;
+                const float ml = 0.299f * mr + 0.587f * mg + 0.114f * mb;
+                char g_out;
+                float bg_scale = 0.85f;
+                if (style_str > 0.15f) {
+                    static const char *const style_ramps[4] = {
+                        " .'`:-=+|<>/\\+#",
+                        " `.',:;~-=+*oO#%@",
+                        " .:;!|/\\=[]{}#$%@",
+                        " .,:;~^*+oO#&%@",
+                    };
+                    static const int style_lens[4] = {15, 17, 17, 15};
+                    int dom = 0;
+                    for (int s = 1; s < 4; ++s) {
+                        if (opts->style_weights[s] > opts->style_weights[dom]) dom = s;
+                    }
+                    int len = style_lens[dom];
+                    int ri = 1 + (int)(clamp01(ml) * (float)(len - 2) + 0.5f);
+                    if (ri < 1) ri = 1;
+                    if (ri >= len) ri = len - 1;
+                    g_out = style_ramps[dom][ri];
+                    bg_scale = 0.85f - 0.30f * style_str;
+                } else {
+                    static const char tonal_ramp[] = " .,':;-~=+*o#%@";
+                    int ri = 1 + (int)(clamp01(ml) * (float)(sizeof(tonal_ramp) - 3) + 0.5f);
+                    g_out = tonal_ramp[ri];
+                }
+                if (frame.glyphs) frame.glyphs[idx] = g_out;
+                if (fg_rgb) fg_rgb[idx] = to_rgb(mr * 1.07f, mg * 1.07f, mb * 1.07f);
+                if (bg_rgb) bg_rgb[idx] = dual ? to_rgb(mr * bg_scale, mg * bg_scale, mb * bg_scale) : row_bg;
                 continue;
             }
 
@@ -806,8 +899,12 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
     }
     tty_solve_shapes(frame, sbuf, fg_rgb, bg_rgb, opts);
 
-    /* PR-9: Material-conditioned glyph grammars & world-space anchored ASCII. */
-    if (sbuf.faces && opts && opts->world_anchor && frame.glyphs && frame.depth) {
+    /* PR-9: Material-conditioned glyph grammars & world-space anchored ASCII.
+       Skip overwriting glyphs in Pure 2x Pixels or Pure ASCII modes; in Hybrid 2x,
+       keep calm tonal interiors and apply gentle material tinting + water/foliage texture. */
+    const int pmode_r = opts ? opts->present_mode : TTY_PRESENT_SHAPED;
+    if (sbuf.faces && opts && opts->world_anchor && frame.glyphs && frame.depth &&
+        pmode_r != TTY_PRESENT_PIXELS_2X && pmode_r != TTY_PRESENT_PURE_ASCII) {
         Camera cam = camera_for(view);
         TtyVertex t0 = cam.target;
         TtyVertex eye = {
@@ -898,8 +995,12 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
                         TtyRGB c = fg_rgb[idx];
                         lum = (0.299f * c.r + 0.587f * c.g + 0.114f * c.b) * (1.0f / 255.0f);
                     }
-                    if (cell_occ == 8 && !use_style_over_stone) {
-                        if (mat == TTY_MAT_STONE) {
+                    if (cell_occ == 8 && !use_style_over_stone &&
+                        frame.glyphs[idx] != TTY_GLYPH_HALF_TOP &&
+                        frame.glyphs[idx] != TTY_GLYPH_HALF_BOT) {
+                        if (mat == TTY_MAT_STONE && pmode_r == TTY_PRESENT_HYBRID_2X) {
+                            /* Keep Hybrid 2x's calm delicate tonal stone gradient. */
+                        } else if (mat == TTY_MAT_STONE) {
                             /* Surface-orientation-aware rich architectural masonry:
                                vertical walls -> vertical strokes, flat ledges -> horizontal,
                                curved domes/arches -> smooth tonal ramp. */
@@ -961,6 +1062,7 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
 
     /* Normal-angle architectural creases: crisp internal corners (pillars, ledges, arches). */
     if (sbuf.faces && opts && opts->crease_boost && frame.glyphs && frame.depth &&
+        pmode_r != TTY_PRESENT_PIXELS_2X && pmode_r != TTY_PRESENT_PURE_ASCII &&
         frame.width >= 2 && frame.height >= 2) {
         Camera cam = camera_for(view);
         TtyVertex t0 = cam.target;
@@ -1145,7 +1247,9 @@ void tty_postprocess(TtyFrame frame, TtyRGB *fg_rgb, TtyRGB *bg_rgb,
                     const TtyRGB fog_col = lerp_rgb(sky, opts->sky_horizon, 0.5f);
                     if (fg_rgb) fg_rgb[i] = lerp_rgb(fg_rgb[i], fog_col, f);
                     if (bg_rgb) bg_rgb[i] = lerp_rgb(bg_rgb[i], fog_col, f);
-                    if (frame.glyphs && f > 0.65f && frame.glyphs[i] != ' ') {
+                    if (frame.glyphs && f > 0.65f && frame.glyphs[i] != ' ' &&
+                        frame.glyphs[i] != TTY_GLYPH_HALF_TOP &&
+                        frame.glyphs[i] != TTY_GLYPH_HALF_BOT) {
                         int ai = (int)((1.0f - (f - 0.65f) * (1.0f / 0.35f)) * 3.0f + 0.5f);
                         if (ai < 0) ai = 0;
                         if (ai > 3) ai = 3;

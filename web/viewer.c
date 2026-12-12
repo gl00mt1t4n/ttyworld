@@ -123,7 +123,7 @@ EXPORT(render_shaped) void render_shaped(int cols, int rows, double aspect,
                                          int world_anchor, double time_phase,
                                          int taa_enabled, int use_neural,
                                          double style_slider, double style_strength,
-                                         int half_block) {
+                                         int half_block, int present_mode) {
     if (cols <= 0 || rows <= 0 || cols > out_cells / rows || !(aspect > 0)) return;
     if (cols * TTY_SUB_X > cells / (rows * TTY_SUB_Y)) return;
     TtyMesh mesh = current();
@@ -182,6 +182,7 @@ EXPORT(render_shaped) void render_shaped(int cols, int rows, double aspect,
         .sky_top = sky_top,
         .sky_horizon = sky_horizon,
         .half_block = half_block,
+        .present_mode = present_mode,
     };
     if (has_preset && style_strength <= 0.0) {
         for (int k = 0; k < 4; ++k) opts.style_weights[k] = active_preset.style_weights[k];
@@ -219,7 +220,8 @@ EXPORT(render_shaped) void render_shaped(int cols, int rows, double aspect,
                 .bloom_intensity = preset == 2 ? 0.80f : 0.45f,
             };
         }
-        tty_postprocess(frame, out_fg, dual_color ? out_bg : NULL, pbuf, &popts);
+        TtyRGB *post_bg = (dual_color && present_mode != TTY_PRESENT_PURE_ASCII) ? out_bg : NULL;
+        tty_postprocess(frame, out_fg, post_bg, pbuf, &popts);
     }
 
     if (taa_enabled) {
@@ -227,9 +229,10 @@ EXPORT(render_shaped) void render_shaped(int cols, int rows, double aspect,
             .hysteresis = 0.58f,
             .color_blend = 0.42f,
             .motion_thresh = 3.2f,
-            .enable_blur = 1,
+            .enable_blur = (present_mode != TTY_PRESENT_PIXELS_2X),
         };
-        tty_temporal(frame, view, out_fg, dual_color ? out_bg : NULL, &temporal_hist, &topts);
+        TtyRGB *taa_bg = (dual_color && present_mode != TTY_PRESENT_PURE_ASCII) ? out_bg : NULL;
+        tty_temporal(frame, view, out_fg, taa_bg, &temporal_hist, &topts);
     } else {
         temporal_hist.prev_width = 0;
         temporal_hist.prev_height = 0;
