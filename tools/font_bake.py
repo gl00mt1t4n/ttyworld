@@ -350,10 +350,16 @@ def emit_header(entries: list[dict], font_path: str, out_path: Path) -> None:
     lines.append("")
 
     # Typographic cleanliness multiplier for edge/silhouette matching:
-    # 1.00 for crisp geometric strokes & shading symbols; 1.65 for noisy
-    # descender/loop letters (g, q, p, 2, 5, ?, etc.) so silhouettes stay sharp.
-    clean_edge = set(" /\\|_-=+*#%@:;.,'`^v<>[](){}~\"L7TVYJrI1HMWX")
-    penalties = [1.0 if chr(e["code"]) in clean_edge else 1.65 for e in entries]
+    # 1.00 for pure geometric strokes & punctuation (/ \ | _ - ^ . , ' : [ ] ( ) etc.)
+    # 1.55 for clean geometric corner letters (L, 7, J, T, V, Y)
+    # 3.20 for noisy alphanumeric/descender glyphs (g, q, p, y, 2, 5, ?, F, Q, etc.)
+    pure_geo = set(" /\\|_-=+*#%@:;.,'`^v<>[](){}~\"")
+    corner_geo = set("L7JTVY")
+    penalties = [
+        1.0 if chr(e["code"]) in pure_geo
+        else (1.55 if chr(e["code"]) in corner_geo else 3.20)
+        for e in entries
+    ]
     lines.append("static const float tty_font_edge_penalty[TTY_FONT_GLYPH_COUNT] = {")
     for row in range(0, len(penalties), 10):
         chunk = ", ".join(f"{p:.2f}f" for p in penalties[row : row + 10])

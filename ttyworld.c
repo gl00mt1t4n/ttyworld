@@ -327,6 +327,7 @@ void tty_solve_shapes(TtyFrame frame, TtySubBuffer sub,
             float min_r = 1.0f, max_r = 0.0f;
             float min_g = 1.0f, max_g = 0.0f;
             float min_b = 1.0f, max_b = 0.0f;
+            float min_l = 1.0f, max_l = 0.0f;
 
             for (int sy = 0; sy < TTY_SUB_Y; ++sy) {
                 const size_t row = (size_t)(base_sy + sy) * (size_t)sw + (size_t)base_sx;
@@ -368,6 +369,8 @@ void tty_solve_shapes(TtyFrame frame, TtySubBuffer sub,
                     if (g > max_g) max_g = g;
                     if (b < min_b) min_b = b;
                     if (b > max_b) max_b = b;
+                    if (l < min_l) min_l = l;
+                    if (l > max_l) max_l = l;
                 }
             }
 
@@ -525,7 +528,7 @@ void tty_solve_shapes(TtyFrame frame, TtySubBuffer sub,
                     float dl = (8.0f * s_wl - sh->sum_w * sum_l) * sh->inv_var;
                     bg_l = (sum_l - sh->sum_w * dl) * 0.125f;
                     fg_l = clamp01(bg_l + dl);
-                    bg_l = clamp01(bg_l);
+                    if (bg_l < min_l) bg_l = min_l; else if (bg_l > max_l) bg_l = max_l;
                 } else if (fg_rgb && sh->sum_w2 > 1e-5f) {
                     bg_l = r_bg_lum;
                     fg_l = clamp01(bg_l + (s_wl - bg_l * sh->sum_w) / sh->sum_w2);
@@ -589,9 +592,18 @@ void tty_solve_shapes(TtyFrame frame, TtySubBuffer sub,
                         fr = clamp01(br + dr);
                         fg = clamp01(bg + dg);
                         fb = clamp01(bb + db);
-                        br = clamp01(br);
-                        bg = clamp01(bg);
-                        bb = clamp01(bb);
+                        /* Clamp BG strictly to the cell's actual sub-sample bounds
+                           so thin strokes never create dark fringes against the sky,
+                           and gently cap FG overshoot to avoid harsh white speckles. */
+                        float cap_r = max_r * 1.15f; if (cap_r > 1.0f) cap_r = 1.0f;
+                        float cap_g = max_g * 1.15f; if (cap_g > 1.0f) cap_g = 1.0f;
+                        float cap_b = max_b * 1.15f; if (cap_b > 1.0f) cap_b = 1.0f;
+                        if (fr < min_r) fr = min_r; else if (fr > cap_r) fr = cap_r;
+                        if (fg < min_g) fg = min_g; else if (fg > cap_g) fg = cap_g;
+                        if (fb < min_b) fb = min_b; else if (fb > cap_b) fb = cap_b;
+                        if (br < min_r) br = min_r; else if (br > max_r) br = max_r;
+                        if (bg < min_g) bg = min_g; else if (bg > max_g) bg = max_g;
+                        if (bb < min_b) bb = min_b; else if (bb > max_b) bb = max_b;
                     } else if (sh->sum_w2 > 1e-5f) {
                         br = r_bg_r;
                         bg = r_bg_g;
