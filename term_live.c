@@ -3,6 +3,7 @@
 
 #include <errno.h>
 #include <math.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -128,8 +129,8 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent) {
 
     signal(SIGINT, on_sig);
     signal(SIGTERM, on_sig);
-    /* Alternate screen + hide cursor + enable SGR mouse drag tracking. */
-    fputs("\033[?1049h\033[?25l\033[?1002h\033[?1006h\033[2J", stdout);
+    /* Alternate screen + hide cursor + SGR mouse drag + Kitty keyboard protocol (press+release). */
+    fputs("\033[?1049h\033[?25l\033[?1002h\033[?1006h\033[>3u\033[2J", stdout);
     fflush(stdout);
 
     int walk_mode = 1;
@@ -154,9 +155,12 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent) {
     TtySunPass cached_sun;
     memset(&cached_sun, 0, sizeof cached_sun);
 
-    /* Smooth key-hold timestamps (eliminates OS key-repeat stutter). */
+    /* Smooth key-hold timestamps (fallback) + true press/release flags (Kitty protocol). */
     double t_w = -1, t_s = -1, t_a = -1, t_d = -1, t_up = -1, t_dn = -1;
     double t_yl = -1, t_yr = -1, t_pu = -1, t_pd = -1;
+    int k_w = 0, k_s = 0, k_a = 0, k_d = 0, k_up = 0, k_dn = 0;
+    int k_yl = 0, k_yr = 0, k_pu = 0, k_pd = 0;
+    int kitty_kbd = 0;
     int mouse_down = 0, last_mx = 0, last_my = 0;
 
     TtyTemporalHistory hist = {
@@ -210,14 +214,82 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent) {
                         continue;
                     }
                 }
-                if (c == 27 && i + 2 < n && kbuf[i + 1] == '[') {
-                    unsigned char arrow = kbuf[i + 2];
-                    i += 2;
-                    if (arrow == 'D') t_yl = now;
-                    else if (arrow == 'C') t_yr = now;
-                    else if (arrow == 'A') t_pu = now;
-                    else if (arrow == 'B') t_pd = now;
-                } else if (c == 27) {
+                if (c == 27 && i + 1 < n && kbuf[i + 1] == '[') {
+                    /* Parse Kitty CSI u / extended arrow sequences:
+                       ESC [ code [; mods [: event]] (u | A | B | C | D) */
+                    ssize_t j = i + 2;
+                    int p1 = 0, p2 = 0, ev = 1;
+                    int has_p1 = 0;
+                    while (j < n && kbuf[j] >= '0' && kbuf[j] <= '9') { p1 = p1 * 10 + (kbuf[j++] - '0'); has_p1 = 1; }
+                    if (j < n && kbuf[j] == ';') {
+                        ++j;
+                        while (j < n && kbuf[j] >= '0' && kbuf[j] <= '9') p2 = p2 * 10 + (kbuf[j++] - '0');
+                        if (j < n && kbuf[j] == ':') {
+                            ++j;
+                            ev = 0;
+                            while (j < n && kbuf[j] >= '0' && kbuf[j] <= '9') ev = ev * 10 + (kbuf[j++] - '0');
+                        }
+                    }
+                    (void)p2;
+                    if (j < n && (kbuf[j] == 'u' || kbuf[j] == 'A' || kbuf[j] == 'B' || kbuf[j] == 'C' || kbuf[j] == 'D')) {
+                        unsigned char fin = kbuf[j];
+                        int pressed = (ev != 3);
+                        if (fin == 'u' || ev == 3) kitty_kbd = 1;
+                        if (fin == 'D') { k_yl = pressed; if (pressed) t_yl = now; }
+                        else if (fin == 'C') { k_yr = pressed; if (pressed) t_yr = now; }
+                        else if (fin == 'A') { k_pu = pressed; if (pressed) t_pu = now; }
+                        else if (fin == 'B') { k_pd = pressed; if (pressed) t_pd = now; }
+                        else if (fin == 'u' && has_p1) {
+                            int ch = (p1 >= 'A' && p1 <= 'Z') ? (p1 + 32) : p1;
+                            if (ch == 'w') { k_w = pressed; if (pressed) t_w = now; }
+                            else if (ch == 's') { k_s = pressed; if (pressed) t_s = now; }
+                            else if (ch == 'a') { k_a = pressed; if (pressed) t_a = now; }
+                            else if (ch == 'd') { k_d = pressed; if (pressed) t_d = now; }
+                            else if (ch == 'e' || ch == 'r') { k_up = pressed; if (pressed) t_up = now; }
+                            else if (ch == 'c' || ch == 'f') { k_dn = pressed; if (pressed) t_dn = now; }
+                            else if (ch == 'j') { k_yl = pressed; if (pressed) t_yl = now; }
+                            else if (ch == 'l') { k_yr = pressed; if (pressed) t_yr = now; }
+                            else if (ch == 'i') { k_pu = pressed; if (pressed) t_pu = now; }
+                            else if (ch == 'k') { k_pd = pressed; if (pressed) t_pd = now; }
+                            else if (ev == 1) {
+                                if (ch == 'q' || ch == 27) { stop_live = 1; break; }
+                                else if (ch == 9) {
+                                    walk_mode = !walk_mode;
+                                    if (walk_mode) {
+                                        double cy = cos(view.yaw), sy = sin(view.yaw);
+                                        double cp = cos(view.pitch), sp = sin(view.pitch);
+                                        view.target.x += sy * cp * view.distance;
+                                        view.target.y -= sp * view.distance;
+                                        view.target.z -= cy * cp * view.distance;
+                                        view.distance = 0.0;
+                                    } else {
+                                        view.distance = model_extent * 1.45;
+                                        view.target = (TtyVertex){0, 0, 0};
+                                        view.pitch = -0.15;
+                                    }
+                                    hist.prev_width = 0;
+                                } else if (ch == ' ') auto_orbit = !auto_orbit;
+                                else if (ch == '1') { preset = 0; shadow_dirty = 1; }
+                                else if (ch == '2') { preset = 1; shadow_dirty = 1; }
+                                else if (ch == '3') { preset = 2; shadow_dirty = 1; }
+                                else if (ch == 'x') style_mode = (style_mode + 1) % 5;
+                                else if (ch == 'n') use_neural = !use_neural;
+                                else if (ch == 't') { taa_on = !taa_on; hist.prev_width = 0; }
+                                else if (ch == 'b') half_block = !half_block;
+                                else if (ch == 'm') {
+                                    present_mode = present_mode == TTY_PRESENT_PIXELS_2X ? TTY_PRESENT_HYBRID_2X
+                                                 : present_mode == TTY_PRESENT_HYBRID_2X ? TTY_PRESENT_PURE_ASCII
+                                                 : TTY_PRESENT_PIXELS_2X;
+                                    hist.prev_width = 0;
+                                    sent_w = 0;
+                                } else if (ch == 'g') atmo_on = !atmo_on;
+                            }
+                        }
+                        i = j;
+                        continue;
+                    }
+                }
+                if (c == 27) {
                     stop_live = 1; break;
                 } else if (c == '\t') {
                     walk_mode = !walk_mode;
@@ -265,18 +337,30 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent) {
         }
         if (stop_live) break;
 
-        /* Apply constant-speed motion for any key held within 140ms. */
+        /* Use true press/release flags when Kitty keyboard protocol is active;
+           otherwise fall back to 140ms velocity hold on legacy terminals. */
         const double hold = 0.14;
+        int is_w  = kitty_kbd ? k_w  : (now - t_w  < hold);
+        int is_s  = kitty_kbd ? k_s  : (now - t_s  < hold);
+        int is_a  = kitty_kbd ? k_a  : (now - t_a  < hold);
+        int is_d  = kitty_kbd ? k_d  : (now - t_d  < hold);
+        int is_up = kitty_kbd ? k_up : (now - t_up < hold);
+        int is_dn = kitty_kbd ? k_dn : (now - t_dn < hold);
+        int is_yl = kitty_kbd ? k_yl : (now - t_yl < hold);
+        int is_yr = kitty_kbd ? k_yr : (now - t_yr < hold);
+        int is_pu = kitty_kbd ? k_pu : (now - t_pu < hold);
+        int is_pd = kitty_kbd ? k_pd : (now - t_pd < hold);
+
         double look_spd = 1.6 * dt;
-        if (now - t_yl < hold) view.yaw += look_spd;
-        if (now - t_yr < hold) view.yaw -= look_spd;
-        if (now - t_pu < hold) view.pitch += look_spd * 0.8;
-        if (now - t_pd < hold) view.pitch -= look_spd * 0.8;
+        if (is_yl) view.yaw += look_spd;
+        if (is_yr) view.yaw -= look_spd;
+        if (is_pu) view.pitch += look_spd * 0.8;
+        if (is_pd) view.pitch -= look_spd * 0.8;
 
         if (walk_mode) {
-            double fwd = ((now - t_w < hold) ? 1.0 : 0.0) - ((now - t_s < hold) ? 1.0 : 0.0);
-            double strafe = ((now - t_d < hold) ? 1.0 : 0.0) - ((now - t_a < hold) ? 1.0 : 0.0);
-            double vert = ((now - t_up < hold) ? 1.0 : 0.0) - ((now - t_dn < hold) ? 1.0 : 0.0);
+            double fwd = (double)is_w - (double)is_s;
+            double strafe = (double)is_d - (double)is_a;
+            double vert = (double)is_up - (double)is_dn;
             double mag = sqrt(fwd * fwd + strafe * strafe);
             if (mag > 1.0) { fwd /= mag; strafe /= mag; }
             double sy = sin(view.yaw), cy = cos(view.yaw);
@@ -285,10 +369,10 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent) {
             view.target.z += (cy * fwd + sy * strafe) * step;
             view.target.y += vert * step * 0.8;
         } else {
-            if (now - t_a < hold) view.yaw += look_spd;
-            if (now - t_d < hold) view.yaw -= look_spd;
-            if (now - t_w < hold) { view.distance *= (1.0 - 1.5 * dt); if (view.distance < 0.5) view.distance = 0.5; }
-            if (now - t_s < hold) { view.distance *= (1.0 + 1.5 * dt); if (view.distance > 120.0) view.distance = 120.0; }
+            if (is_a) view.yaw += look_spd;
+            if (is_d) view.yaw -= look_spd;
+            if (is_w) { view.distance *= (1.0 - 1.5 * dt); if (view.distance < 0.5) view.distance = 0.5; }
+            if (is_s) { view.distance *= (1.0 + 1.5 * dt); if (view.distance > 120.0) view.distance = 120.0; }
             if (auto_orbit) view.yaw += 0.25 * dt;
         }
         if (view.pitch < -1.35) view.pitch = -1.35;
@@ -434,10 +518,15 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent) {
             preset_names[preset], style_names[style_mode]);
 
         write_all(STDOUT_FILENO, out_buf, pos);
-        sleep_ms(10);
+        if (is_tty) {
+            struct pollfd pfd = {.fd = STDIN_FILENO, .events = POLLIN};
+            poll(&pfd, 1, 8);
+        } else {
+            sleep_ms(10);
+        }
     }
 
-    fputs("\033[0m\033[?1002l\033[?1006l\033[?25h\033[?1049l", stdout);
+    fputs("\033[0m\033[<u\033[?1002l\033[?1006l\033[?25h\033[?1049l", stdout);
     fflush(stdout);
     if (is_tty) tcsetattr(STDIN_FILENO, TCSANOW, &orig_term);
 
