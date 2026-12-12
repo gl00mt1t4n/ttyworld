@@ -144,7 +144,7 @@ function bakeMinimap() {
   const S = 560;
   mapCanvas.width = S;
   mapCanvas.height = S;
-  mapCtx.fillStyle = '#0d1522';
+  mapCtx.fillStyle = '#090908';
   mapCtx.fillRect(0, 0, S, S);
   const invY = 1 / Math.max(1, maxY - minY);
   const step = n > 260000 ? 2 : 1;
@@ -155,14 +155,14 @@ function bakeMinimap() {
     const py = S - ((vz - (cz - half)) / (2 * half)) * S;
     if (px < 0 || px >= S || py < 0 || py >= S) continue;
     if (h < 0.015) {
-      mapCtx.fillStyle = 'rgba(56, 108, 68, 0.42)';
-      mapCtx.fillRect(px, py, 2.2, 2.2);
+      mapCtx.fillStyle = 'rgba(72, 74, 62, 0.45)';
+      mapCtx.fillRect(px, py, 2, 2);
     } else if (h < 0.25) {
-      mapCtx.fillStyle = 'rgba(196, 138, 98, 0.82)';
-      mapCtx.fillRect(px, py, 2.6, 2.6);
+      mapCtx.fillStyle = 'rgba(196, 176, 140, 0.80)';
+      mapCtx.fillRect(px, py, 2.4, 2.4);
     } else {
-      mapCtx.fillStyle = 'rgba(246, 206, 122, 0.96)';
-      mapCtx.fillRect(px, py, 3.2, 3.2);
+      mapCtx.fillStyle = '#e5a93c';
+      mapCtx.fillRect(px, py, 3, 3);
     }
   }
 }
@@ -189,54 +189,56 @@ function drawTacticalMap() {
   const { cx, cz, half } = mapBounds;
   const viewHalf = half / mapZoom;
 
-  tacCtx.fillStyle = '#0a101b';
+  tacCtx.fillStyle = '#090908';
   tacCtx.fillRect(0, 0, S, S);
 
-  /* Draw zoomed/panned baked campus map */
+  /* Draw zoomed/panned architectural survey map */
   const srcX = ((cx + mapPanX - viewHalf) - (cx - half)) / (2 * half) * mapCanvas.width;
   const srcY = (1 - ((cz + mapPanZ + viewHalf) - (cz - half)) / (2 * half)) * mapCanvas.height;
   const srcW = (viewHalf / half) * mapCanvas.width;
   tacCtx.drawImage(mapCanvas, srcX, srcY, srcW, srcW, 0, 0, S, S);
 
-  /* Fortnite-style tactical A1-F6 coordinate grid */
-  tacCtx.strokeStyle = 'rgba(160, 195, 245, 0.14)';
+  /* Crisp 1px drafting grid (A1-F6) */
+  tacCtx.strokeStyle = 'rgba(232, 228, 216, 0.12)';
   tacCtx.lineWidth = 1;
   const colsG = 6;
-  tacCtx.font = '600 10px monospace';
-  tacCtx.fillStyle = 'rgba(180, 206, 245, 0.45)';
+  tacCtx.font = '700 10px monospace';
+  tacCtx.fillStyle = 'rgba(132, 128, 118, 0.85)';
   tacCtx.textAlign = 'left';
   tacCtx.textBaseline = 'top';
   for (let i = 1; i < colsG; i++) {
-    const p = (i / colsG) * S;
+    const p = Math.round((i / colsG) * S) + 0.5;
     tacCtx.beginPath(); tacCtx.moveTo(p, 0); tacCtx.lineTo(p, S); tacCtx.stroke();
     tacCtx.beginPath(); tacCtx.moveTo(0, p); tacCtx.lineTo(S, p); tacCtx.stroke();
   }
   for (let i = 0; i < colsG; i++) {
-    tacCtx.fillText(String.fromCharCode(65 + i), (i / colsG) * S + 5, 5);
-    tacCtx.fillText(String(i + 1), 5, (i / colsG) * S + 18);
+    tacCtx.fillText(String.fromCharCode(65 + i), (i / colsG) * S + 4, 4);
+    tacCtx.fillText(String(i + 1), 4, (i / colsG) * S + 16);
   }
 
-  /* Named Purdue Landmarks */
+  /* Stark inverted drafting landmark tags */
   if (selected === 'purdue_hd') {
-    tacCtx.font = '700 10.5px monospace';
+    tacCtx.font = '700 10px monospace';
     tacCtx.textAlign = 'center';
     tacCtx.textBaseline = 'bottom';
     for (const lm of PURDUE_LANDMARKS) {
       if (!lm.pin) continue;
       const [lx, ly] = worldToTac(lm.x, lm.z, S);
       if (lx < -20 || lx > S + 20 || ly < -20 || ly > S + 20) continue;
-      tacCtx.fillStyle = '#f3c86b';
-      tacCtx.beginPath(); tacCtx.arc(lx, ly, 4.5, 0, Math.PI * 2); tacCtx.fill();
-      tacCtx.strokeStyle = '#090d18'; tacCtx.lineWidth = 2; tacCtx.stroke();
-      tacCtx.fillStyle = 'rgba(8, 12, 22, 0.78)';
-      const tw = tacCtx.measureText(lm.name).width + 8;
-      tacCtx.fillRect(lx - tw * 0.5, ly - 22, tw, 15);
-      tacCtx.fillStyle = '#f8df9c';
-      tacCtx.fillText(lm.name, lx, ly - 9);
+      tacCtx.fillStyle = '#e5a93c';
+      tacCtx.fillRect(Math.round(lx) - 3, Math.round(ly) - 3, 6, 6);
+      const label = lm.name.toUpperCase();
+      const tw = tacCtx.measureText(label).width + 8;
+      tacCtx.fillStyle = '#0e0e0c';
+      tacCtx.fillRect(Math.round(lx - tw * 0.5), Math.round(ly) - 20, Math.round(tw), 14);
+      tacCtx.strokeStyle = '#555248';
+      tacCtx.strokeRect(Math.round(lx - tw * 0.5) + 0.5, Math.round(ly) - 20 + 0.5, Math.round(tw), 14);
+      tacCtx.fillStyle = '#e8e4d8';
+      tacCtx.fillText(label, lx, ly - 8);
     }
   }
 
-  /* Other live multiplayer players on the Tactical Map */
+  /* Other live multiplayer players on the Survey Map */
   for (const [, rp] of remotePlayers) {
     const [rx, ry] = worldToTac(rp.x, rp.z, S);
     if (rx < -12 || rx > S + 12 || ry < -12 || ry > S + 12) continue;
@@ -246,71 +248,70 @@ function drawTacticalMap() {
     tacCtx.translate(rx, ry);
     tacCtx.rotate(rang);
     tacCtx.fillStyle = `rgb(${rp.col[0]},${rp.col[1]},${rp.col[2]})`;
-    tacCtx.strokeStyle = '#090d18';
-    tacCtx.lineWidth = 1.8;
+    tacCtx.strokeStyle = '#090908';
+    tacCtx.lineWidth = 1.5;
     tacCtx.beginPath();
-    tacCtx.moveTo(8, 0); tacCtx.lineTo(-6, -5); tacCtx.lineTo(-3, 0); tacCtx.lineTo(-6, 5);
+    tacCtx.moveTo(8, 0); tacCtx.lineTo(-5, -5); tacCtx.lineTo(-2, 0); tacCtx.lineTo(-5, 5);
     tacCtx.closePath();
     tacCtx.fill(); tacCtx.stroke();
     tacCtx.restore();
   }
 
-  /* Player arrow + translucent FOV cone */
+  /* Player tactical reticle + crisp FOV wedge */
   const [px, py] = worldToTac(camera.x, camera.z, S);
   const fx = -Math.sin(camera.yaw), fz = Math.cos(camera.yaw);
   const ang = Math.atan2(-fz, fx);
   tacCtx.save();
   tacCtx.translate(px, py);
-  tacCtx.fillStyle = 'rgba(92, 242, 255, 0.18)';
+  tacCtx.fillStyle = 'rgba(229, 169, 60, 0.16)';
   tacCtx.beginPath();
   tacCtx.moveTo(0, 0);
-  tacCtx.arc(0, 0, 44, ang - 0.48, ang + 0.48);
+  tacCtx.arc(0, 0, 42, ang - 0.45, ang + 0.45);
   tacCtx.closePath();
   tacCtx.fill();
   tacCtx.rotate(ang);
-  tacCtx.fillStyle = '#ffffff';
-  tacCtx.strokeStyle = '#090d18';
-  tacCtx.lineWidth = 2;
+  tacCtx.fillStyle = '#e8e4d8';
+  tacCtx.strokeStyle = '#090908';
+  tacCtx.lineWidth = 1.5;
   tacCtx.beginPath();
-  tacCtx.moveTo(10, 0);
-  tacCtx.lineTo(-7, -6);
-  tacCtx.lineTo(-4, 0);
-  tacCtx.lineTo(-7, 6);
+  tacCtx.moveTo(9, 0);
+  tacCtx.lineTo(-6, -5);
+  tacCtx.lineTo(-3, 0);
+  tacCtx.lineTo(-6, 5);
   tacCtx.closePath();
   tacCtx.fill();
   tacCtx.stroke();
   tacCtx.restore();
 
-  /* Active Ping marker + dotted route line + pulsing beacon ring */
+  /* Sharp vermilion crosshair Ping + bearing line */
   if (mapPing) {
     const [gx, gy] = worldToTac(mapPing.x, mapPing.z, S);
     const dist = Math.hypot(mapPing.x - camera.x, mapPing.z - camera.z);
     tacCtx.save();
-    tacCtx.strokeStyle = 'rgba(92, 242, 255, 0.55)';
-    tacCtx.lineWidth = 1.5;
-    tacCtx.setLineDash([5, 5]);
+    tacCtx.strokeStyle = 'rgba(229, 91, 60, 0.75)';
+    tacCtx.lineWidth = 1;
+    tacCtx.setLineDash([4, 4]);
     tacCtx.beginPath(); tacCtx.moveTo(px, py); tacCtx.lineTo(gx, gy); tacCtx.stroke();
     tacCtx.setLineDash([]);
 
-    const pulse = ((performance.now() * 0.0018) % 1);
-    tacCtx.strokeStyle = `rgba(92, 242, 255, ${(1 - pulse) * 0.85})`;
-    tacCtx.lineWidth = 2;
-    tacCtx.beginPath(); tacCtx.arc(gx, gy, 6 + pulse * 18, 0, Math.PI * 2); tacCtx.stroke();
-
-    tacCtx.fillStyle = '#5cf2ff';
+    const rx = Math.round(gx) + 0.5, ry = Math.round(gy) + 0.5;
+    tacCtx.strokeStyle = '#e55b3c';
+    tacCtx.lineWidth = 1.5;
+    tacCtx.strokeRect(rx - 7, ry - 7, 14, 14);
     tacCtx.beginPath();
-    tacCtx.moveTo(gx, gy - 9); tacCtx.lineTo(gx + 6, gy); tacCtx.lineTo(gx, gy + 9); tacCtx.lineTo(gx - 6, gy);
-    tacCtx.closePath(); tacCtx.fill();
+    tacCtx.moveTo(rx - 13, ry); tacCtx.lineTo(rx + 13, ry);
+    tacCtx.moveTo(rx, ry - 13); tacCtx.lineTo(rx, ry + 13);
+    tacCtx.stroke();
 
-    const lbl = `PING ${Math.round(dist)}m`;
-    tacCtx.font = '700 10.5px monospace';
+    const lbl = `+ ${Math.round(dist)}M`;
+    tacCtx.font = '700 10px monospace';
     tacCtx.textAlign = 'center';
     tacCtx.textBaseline = 'top';
     const lw = tacCtx.measureText(lbl).width + 8;
-    tacCtx.fillStyle = 'rgba(8, 14, 26, 0.88)';
-    tacCtx.fillRect(gx - lw * 0.5, gy + 11, lw, 15);
-    tacCtx.fillStyle = '#5cf2ff';
-    tacCtx.fillText(lbl, gx, gy + 13);
+    tacCtx.fillStyle = '#e55b3c';
+    tacCtx.fillRect(Math.round(gx - lw * 0.5), Math.round(gy) + 10, Math.round(lw), 14);
+    tacCtx.fillStyle = '#0a0a09';
+    tacCtx.fillText(lbl, gx, gy + 12);
     tacCtx.restore();
   }
 }
@@ -322,16 +323,16 @@ function updatePingBeacon(viewW) {
   const dz = mapPing.z - camera.z;
   const dist = Math.hypot(dx, dz);
   if (dist < 4.0) { mapPing = null; pingHud.hidden = true; return; }
-  /* Angle relative to camera forward (-sin(yaw), cos(yaw)) */
   const fx = -Math.sin(camera.yaw), fz = Math.cos(camera.yaw);
   const rx = Math.cos(camera.yaw), rz = Math.sin(camera.yaw);
   const fwd = dx * fx + dz * fz;
   const right = dx * rx + dz * rz;
   const relAng = Math.atan2(right, fwd);
-  const screenX = Math.max(64, Math.min(viewW - 64, viewW * 0.5 + (relAng / 0.85) * (viewW * 0.46)));
-  const arrow = relAng < -0.7 ? '◀ ' : (relAng > 0.7 ? ' ▶' : '');
+  const screenX = Math.max(54, Math.min(viewW - 54, viewW * 0.5 + (relAng / 0.85) * (viewW * 0.46)));
   pingHud.style.left = `${screenX}px`;
-  pingHud.textContent = relAng > 0.7 ? `◆ PING ${Math.round(dist)}m${arrow}` : `${arrow}◆ PING ${Math.round(dist)}m`;
+  pingHud.textContent = relAng < -0.7 ? `< [+] ${Math.round(dist)}M`
+                      : relAng > 0.7  ? `[+] ${Math.round(dist)}M >`
+                                      : `[+] ${Math.round(dist)}M`;
   pingHud.hidden = false;
 }
 
@@ -808,7 +809,7 @@ try {
       if (!mapBounds || !mapCoords) return;
       const [sx, sy] = getMapXY(e);
       const [wx, wz] = tacToWorld(sx, sy, tacMap.width);
-      mapCoords.textContent = `${Math.round(wx)}m, ${Math.round(wz)}m · ${mapZoom.toFixed(1)}x`;
+      mapCoords.textContent = `X:${wx >= 0 ? '+' : ''}${Math.round(wx)} Z:${wz >= 0 ? '+' : ''}${Math.round(wz)} ${mapZoom.toFixed(1)}X`;
     });
     /* Left-click: Drop / toggle Fortnite-style Ping */
     tacMap.addEventListener('click', e => {
@@ -925,7 +926,7 @@ try {
   document.addEventListener('pointerlockchange', () => {
     const locked = Boolean(document.pointerLockElement);
     crosshair?.classList.toggle('active', locked);
-    if (mouseLookBtn) mouseLookBtn.textContent = locked ? 'Unlock (Esc)' : 'Mouse Look';
+    if (mouseLookBtn) mouseLookBtn.textContent = locked ? '[ESC] FREE' : '[C] LOOK';
   });
   document.addEventListener('mousemove', event => {
     if (!camera || !document.pointerLockElement) return;
