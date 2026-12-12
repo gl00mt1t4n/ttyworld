@@ -35,6 +35,8 @@ static TtyTemporalHistory temporal_hist = {
 static TtyScenePreset active_preset;
 static int has_preset;
 static TtyVertex moved_pos;
+static TtyAvatar remote_avatars[64];
+static int remote_avatar_count = 0;
 static float last_sim_hour = 13.0f;
 static int last_sim_weather = 0;
 static double shadow_depth[128 * 128];
@@ -152,6 +154,16 @@ EXPORT(moved_y) double moved_y(void) { return moved_pos.y; }
 EXPORT(moved_z) double moved_z(void) { return moved_pos.z; }
 EXPORT(sim_hour) float sim_hour(void) { return last_sim_hour; }
 EXPORT(sim_weather) int sim_weather(void) { return last_sim_weather; }
+EXPORT(clear_avatars) void clear_avatars(void) { remote_avatar_count = 0; }
+EXPORT(push_avatar) void push_avatar(double x, double y, double z, double yaw, double phase,
+                                     int r, int g, int b) {
+    if (remote_avatar_count >= 64) return;
+    remote_avatars[remote_avatar_count++] = (TtyAvatar){
+        .x = x, .y = y, .z = z, .yaw = yaw, .walk_phase = (float)phase,
+        .shirt = {(unsigned char)r, (unsigned char)g, (unsigned char)b},
+        .pants = {46, 56, 80},
+    };
+}
 
 EXPORT(render_shaped) void render_shaped(int cols, int rows, double aspect,
                                          double yaw, double pitch, double distance,
@@ -238,6 +250,8 @@ EXPORT(render_shaped) void render_shaped(int cols, int rows, double aspect,
         .render_dist = rdist,
         .lamp_glow = (float)sky.lamp_scale,
         .weather = sky.weather,
+        .avatars = remote_avatar_count > 0 ? remote_avatars : NULL,
+        .avatar_count = remote_avatar_count,
     };
     if (has_preset && style_strength <= 0.0) {
         for (int k = 0; k < 4; ++k) opts.style_weights[k] = active_preset.style_weights[k];

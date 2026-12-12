@@ -70,6 +70,9 @@ typedef struct {
     int active;
     int scene_idx;
     double x, y, z;
+    double yaw;
+    float walk_phase;
+    TtyRGB shirt;
     char name[32];
 } PlayerSlot;
 
@@ -317,12 +320,25 @@ static int channel_write_all(ssh_channel ch, const char *buf, size_t len) {
 }
 
 static int claim_player_slot(int scene_idx, const char *name) {
+    static const TtyRGB k_shirts[8] = {
+        {235, 184, 72},  /* Purdue Gold */
+        {82, 186, 248},  /* Sky Cyan */
+        {238, 96, 108},  /* Coral Red */
+        {108, 214, 132}, /* Mint Green */
+        {186, 132, 246}, /* Lavender */
+        {246, 146, 72},  /* Sunset Orange */
+        {242, 118, 188}, /* Rose Pink */
+        {120, 224, 212}, /* Teal */
+    };
     pthread_mutex_lock(&g_player_mu);
     int slot = -1;
     for (int i = 0; i < MAX_PLAYERS; ++i) {
         if (!g_players[i].active) {
             g_players[i].active = 1;
             g_players[i].scene_idx = scene_idx;
+            g_players[i].yaw = 0.0;
+            g_players[i].walk_phase = 0.0f;
+            g_players[i].shirt = k_shirts[i & 7];
             snprintf(g_players[i].name, sizeof g_players[i].name, "%s", name && *name ? name : "guest");
             slot = i;
             break;
@@ -479,6 +495,7 @@ static void *client_thread(void *arg) {
     int on_ground = 1, jumps_used = 0, flying = 0;
     int sprinting = 0;
     double last_w_tap = -10.0;
+    float walk_phase = 0.0f;
 
     int map_open = 0;
     int preset = 3; /* Live 120x */
@@ -692,12 +709,27 @@ static void *client_thread(void *arg) {
             active_until = now + 0.2;
         }
 
-        /* Publish live player position for multiplayer minimap */
+        /* Publish live player position & snapshot other players as 3D human avatars */
+        double move_spd = hypot(vel_x, vel_z);
+        if (move_spd > 0.2 && on_ground) walk_phase += (float)(dt * move_spd * 2.2);
+        else walk_phase *= 0.85f;
+        TtyAvatar avatars[MAX_PLAYERS];
+        int avatar_count = 0;
         pthread_mutex_lock(&g_player_mu);
         g_players[slot].scene_idx = scene_idx;
         g_players[slot].x = view.target.x;
         g_players[slot].y = view.target.y;
         g_players[slot].z = view.target.z;
+        g_players[slot].yaw = view.yaw;
+        g_players[slot].walk_phase = walk_phase;
+        for (int pi = 0; pi < MAX_PLAYERS; ++pi) {
+            if (pi == slot || !g_players[pi].active || g_players[pi].scene_idx != scene_idx) continue;
+            avatars[avatar_count++] = (TtyAvatar){
+                .x = g_players[pi].x, .y = g_players[pi].y, .z = g_players[pi].z,
+                .yaw = g_players[pi].yaw, .walk_phase = g_players[pi].walk_phase,
+                .shirt = g_players[pi].shirt, .pants = {46, 56, 80},
+            };
+        }
         pthread_mutex_unlock(&g_player_mu);
 
         int cols = st.cols;
@@ -742,6 +774,8 @@ static void *client_thread(void *arg) {
             .render_dist = rdist,
             .lamp_glow = (float)sky.lamp_scale,
             .weather = sky.weather,
+            .avatars = avatar_count > 0 ? avatars : NULL,
+            .avatar_count = avatar_count,
         };
         tty_render_shaped(frame, sc->mesh, view, lights,
                           (preset == 0 && lights.direct > 0.0) ? &sc->day_sun : NULL,

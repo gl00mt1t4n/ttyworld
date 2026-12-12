@@ -59,6 +59,11 @@ const PURDUE_LANDMARKS = [
 let fpsSmooth = 60, lastFpsTime = performance.now(), lastTelUpdate = 0, lastCols = 0, lastRows = 0;
 let mapPing = null; /* { x, z, t } */
 let mapZoom = 1.0, mapPanX = 0.0, mapPanZ = 0.0;
+const myPlayerId = 'p' + Math.random().toString(36).slice(2, 10);
+let localWalkPhase = 0;
+let onlinePlayers = 1;
+const remotePlayers = new Map(); /* id -> { x, y, z, yaw, walk, tx, ty, tz, tyaw, twalk, col } */
+let mpSyncInFlight = false;
 let shapedCellPx = Number(densitySelect?.value) || 10;
 let timePreset = presetSelect ? Number(presetSelect.value) : 3;
 let weatherMode = weatherSelect ? Number(weatherSelect.value) : -1;
@@ -92,7 +97,7 @@ syncSurface();
 
 async function openRenderer() {
   const start = probe && now();
-  const response = await fetch(new URL('ttyworld.wasm?v=17', import.meta.url));
+  const response = await fetch(new URL('ttyworld.wasm?v=18', import.meta.url));
   if (!response.ok) throw new Error(`Renderer HTTP ${response.status}`);
   const bytes = await response.arrayBuffer();
   const fetched = probe && now();
@@ -229,6 +234,25 @@ function drawTacticalMap() {
       tacCtx.fillStyle = '#f8df9c';
       tacCtx.fillText(lm.name, lx, ly - 9);
     }
+  }
+
+  /* Other live multiplayer players on the Tactical Map */
+  for (const [, rp] of remotePlayers) {
+    const [rx, ry] = worldToTac(rp.x, rp.z, S);
+    if (rx < -12 || rx > S + 12 || ry < -12 || ry > S + 12) continue;
+    const rfx = -Math.sin(rp.yaw), rfz = Math.cos(rp.yaw);
+    const rang = Math.atan2(-rfz, rfx);
+    tacCtx.save();
+    tacCtx.translate(rx, ry);
+    tacCtx.rotate(rang);
+    tacCtx.fillStyle = `rgb(${rp.col[0]},${rp.col[1]},${rp.col[2]})`;
+    tacCtx.strokeStyle = '#090d18';
+    tacCtx.lineWidth = 1.8;
+    tacCtx.beginPath();
+    tacCtx.moveTo(8, 0); tacCtx.lineTo(-6, -5); tacCtx.lineTo(-3, 0); tacCtx.lineTo(-6, 5);
+    tacCtx.closePath();
+    tacCtx.fill(); tacCtx.stroke();
+    tacCtx.restore();
   }
 
   /* Player arrow + translucent FOV cone */
@@ -387,6 +411,9 @@ function draw(time) {
       velX += (wishX - velX) * blend;
       velZ += (wishZ - velZ) * blend;
       if (mag === 0 && Math.hypot(velX, velZ) < 0.02) { velX = 0; velZ = 0; }
+      const hSpd = Math.hypot(velX, velZ);
+      if (hSpd > 0.2 && onGround) localWalkPhase += seconds * hSpd * 2.2;
+      else localWalkPhase *= 0.85;
       const dx = velX * seconds;
       const dz = velZ * seconds;
       let dy = 0;
@@ -461,6 +488,21 @@ function draw(time) {
     if (canvas.width !== pw || canvas.height !== ph) {
       canvas.width = pw;
       canvas.height = ph;
+    }
+    /* Feed smoothly interpolated multiplayer 3D human avatars into WASM renderer */
+    if (wasm.clear_avatars) {
+      wasm.clear_avatars();
+      for (const [, rp] of remotePlayers) {
+        rp.x += (rp.tx - rp.x) * 0.28;
+        rp.y += (rp.ty - rp.y) * 0.28;
+        rp.z += (rp.tz - rp.z) * 0.28;
+        let dyaw = rp.tyaw - rp.yaw;
+        while (dyaw > Math.PI) dyaw -= Math.PI * 2;
+        while (dyaw < -Math.PI) dyaw += Math.PI * 2;
+        rp.yaw += dyaw * 0.28;
+        rp.walk += (rp.twalk - rp.walk) * 0.28;
+        wasm.push_avatar(rp.x, rp.y, rp.z, rp.yaw, rp.walk, rp.col[0], rp.col[1], rp.col[2]);
+      }
     }
     wasm.render_shaped(cols, rows, cellW / cellH, yaw, pitch, distance, x, y, z,
                        timePreset, Number(atmoEnabled), 1, 1,
@@ -571,9 +613,10 @@ function draw(time) {
         lmStr = ` · ${best.name} ${Math.round(bestD)}m`;
       }
       const modeTag = flying ? 'FLY' : (sprinting ? 'RUN' : 'WALK');
-      telText.textContent = `${clk} ${wTag}${lmStr} · ${modeTag} · ${Math.round(fpsSmooth)} fps`;
+      const onTag = onlinePlayers > 1 ? ` · ${onlinePlayers} online` : '';
+      telText.textContent = `${clk} ${wTag}${lmStr}${onTag} · ${modeTag} · ${Math.round(fpsSmooth)} fps`;
     }
-    const liveAnim = !probe && (timePreset === 3 || weatherMode !== 0);
+    const liveAnim = !probe && (timePreset === 3 || weatherMode !== 0 || remotePlayers.size > 0);
     if (keys.size || !onGround || Math.hypot(velX, velZ) > 0.02 || liveAnim) redraw();
     return;
   }
@@ -990,6 +1033,49 @@ try {
   const ro = new ResizeObserver(redraw);
   ro.observe(view);
   ro.observe(canvas);
+
+  /* Live 15Hz browser multiplayer sync (gracefully no-ops on static hosts without /api/sync) */
+  if (!probe) {
+    setInterval(async () => {
+      if (mpSyncInFlight || !camera || !selected) return;
+      mpSyncInFlight = true;
+      try {
+        const res = await fetch('/api/sync', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            id: myPlayerId, scene: selected,
+            x: camera.x, y: camera.y, z: camera.z,
+            yaw: camera.yaw, walk: localWalkPhase,
+          }),
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        onlinePlayers = data.online || 1;
+        const seen = new Set();
+        for (const p of (data.players || [])) {
+          seen.add(p.id);
+          const cur = remotePlayers.get(p.id);
+          if (cur) {
+            cur.tx = p.x; cur.ty = p.y; cur.tz = p.z; cur.tyaw = p.yaw; cur.twalk = p.walk; cur.col = p.col;
+          } else {
+            remotePlayers.set(p.id, {
+              x: p.x, y: p.y, z: p.z, yaw: p.yaw, walk: p.walk,
+              tx: p.x, ty: p.y, tz: p.z, tyaw: p.yaw, twalk: p.walk, col: p.col,
+            });
+          }
+        }
+        for (const k of remotePlayers.keys()) {
+          if (!seen.has(k)) remotePlayers.delete(k);
+        }
+        if (remotePlayers.size > 0) redraw();
+      } catch {
+        /* Static server without multiplayer endpoint — stay single-player silently */
+      } finally {
+        mpSyncInFlight = false;
+      }
+    }, 66);
+  }
 } catch (error) {
   if (probe) probe.failure = error.message;
   status.textContent = error.message;

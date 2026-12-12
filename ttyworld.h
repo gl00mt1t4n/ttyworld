@@ -91,6 +91,14 @@ typedef enum {
 } TtyPresentMode;
 
 typedef struct {
+    double x, y, z;   /* Eye/head world position (feet at y - 1.60). */
+    double yaw;       /* Facing direction in radians. */
+    float walk_phase; /* Leg/arm stride animation phase in radians. */
+    TtyRGB shirt;     /* Player hoodie/shirt color. */
+    TtyRGB pants;     /* Player pants color. */
+} TtyAvatar;
+
+typedef struct {
     int dual_color;   /* 1: solve joint (glyph, fg, bg); 0: fixed bg_color. */
     int crease_boost; /* 1: reinforce depth/face silhouettes with strokes. */
     TtyRGB bg_color;  /* Background / empty-cell color. */
@@ -108,6 +116,8 @@ typedef struct {
     float render_dist; /* Optional Minecraft-style chunk render distance in meters (0 = unlimited). */
     float lamp_glow;   /* [0, 1] dusk/night glow for parallax glass interiors. */
     int weather;       /* TtyWeather for wet-surface sheen & snow dusting. */
+    const TtyAvatar *avatars; /* Optional multiplayer 3D human characters. */
+    int avatar_count;  /* Number of entries in avatars. */
 } TtyShapeOptions;
 
 /* Deterministic triplanar world-space hash with distance-based power-of-2 LOD. */

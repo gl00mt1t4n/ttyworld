@@ -1764,6 +1764,147 @@ void tty_solve_shapes(TtyFrame frame, TtySubBuffer sub,
     }
 }
 
+/* Rasterize an oriented 3D box part of a multiplayer human avatar into sub_frame.
+   Zero heap allocations; depth-tested against world geometry in sub_frame.depth. */
+static void draw_avatar_box(TtyFrame frame, TtyRGB *rgb_buf, Camera cam, TtyLights lights,
+                            TtyVertex base, double ayaw,
+                            double ox, double oy, double oz,
+                            double hx, double hy, double hz,
+                            double pitch_swing, TtyRGB col) {
+    static const double bx[8] = {-1, 1, 1, -1, -1, 1, 1, -1};
+    static const double by[8] = {-1, -1, 1, 1, -1, -1, 1, 1};
+    static const double bz[8] = {-1, -1, -1, -1, 1, 1, 1, 1};
+    static const int tris[12][3] = {
+        {0, 2, 1}, {0, 3, 2}, /* back  (-z) */
+        {4, 5, 6}, {4, 6, 7}, /* front (+z) */
+        {0, 4, 7}, {0, 7, 3}, /* left  (-x) */
+        {1, 2, 6}, {1, 6, 5}, /* right (+x) */
+        {3, 7, 6}, {3, 6, 2}, /* top   (+y) */
+        {0, 1, 5}, {0, 5, 4}, /* bot   (-y) */
+    };
+    const double cay = cos(ayaw), say = sin(ayaw);
+    const double cps = cos(pitch_swing), sps = sin(pitch_swing);
+    TtyVertex wv[8];
+    for (int i = 0; i < 8; ++i) {
+        /* Local box corner with limb swing around top pivot (oy + hy) */
+        double lx = bx[i] * hx;
+        double ly = (by[i] - 1.0) * hy;
+        double lz = bz[i] * hz;
+        double sy_l = ly * cps - lz * sps + (oy + hy);
+        double sz_l = ly * sps + lz * cps + oz;
+        double sx_l = lx + ox;
+        /* Rotate by avatar yaw (forward = -sin(yaw), cos(yaw)) */
+        wv[i] = (TtyVertex){
+            base.x + sx_l * cay - sz_l * say,
+            base.y + sy_l,
+            base.z + sx_l * say + sz_l * cay,
+        };
+    }
+
+    const double tx = -cam.cy * cam.target.x - cam.sy * cam.target.z;
+    const double ty = -cam.cp * cam.target.y + cam.sp * (cam.cy * cam.target.z - cam.sy * cam.target.x);
+    const double tz = cam.distance - cam.sp * cam.target.y - cam.cp * (cam.cy * cam.target.z - cam.sy * cam.target.x);
+    TtyVertex eye = {
+        cam.target.x + cam.sy * cam.cp * cam.distance,
+        cam.target.y - cam.sp * cam.distance,
+        cam.target.z - cam.cy * cam.cp * cam.distance,
+    };
+
+    for (int t = 0; t < 12; ++t) {
+        TtyVertex v0 = wv[tris[t][0]], v1 = wv[tris[t][1]], v2 = wv[tris[t][2]];
+        TtyVertex n = unit(cross(sub(v1, v0), sub(v2, v0)));
+        if (dot(n, sub(eye, v0)) < 0.0) n = (TtyVertex){-n.x, -n.y, -n.z};
+        double lit = 0.34 + (lights.ambient + fmax(0.0, dot(n, lights.sun)) * lights.direct) * 1.15;
+        if (lit > 1.25) lit = 1.25;
+        TtyRGB shaded = {
+            (unsigned char)fmin(255.0, col.r * lit),
+            (unsigned char)fmin(255.0, col.g * lit),
+            (unsigned char)fmin(255.0, col.b * lit),
+        };
+
+        TtyVertex cv[3] = {v0, v1, v2};
+        for (int j = 0; j < 3; ++j) {
+            TtyVertex v = cv[j];
+            double z = cam.cy * v.z - cam.sy * v.x;
+            cv[j] = (TtyVertex){
+                cam.cy * v.x + cam.sy * v.z + tx,
+                cam.cp * v.y - cam.sp * z + ty,
+                cam.sp * v.y + cam.cp * z + tz,
+            };
+        }
+        TtyVertex clipped[4];
+        int nc = clip_near(cv, clipped);
+        if (nc < 3) continue;
+        ScreenVertex sa = project(frame, clipped[0]);
+        ScreenVertex sb = project(frame, clipped[1]);
+        for (int j = 2; j < nc; ++j) {
+            ScreenVertex sc = project(frame, clipped[j]);
+            double area = (sb.x - sa.x) * (sc.y - sa.y) - (sb.y - sa.y) * (sc.x - sa.x);
+            if (fabs(area) < 1e-6) { sb = sc; continue; }
+            if (area < 0.0) { ScreenVertex tmp = sb; sb = sc; sc = tmp; area = -area; }
+            double inv_a = 1.0 / area;
+            int minx = (int)floor(fmin(sa.x, fmin(sb.x, sc.x)));
+            int maxx = (int)ceil(fmax(sa.x, fmax(sb.x, sc.x)));
+            int miny = (int)floor(fmin(sa.y, fmin(sb.y, sc.y)));
+            int maxy = (int)ceil(fmax(sa.y, fmax(sb.y, sc.y)));
+            if (minx < 0) minx = 0;
+            if (maxx >= frame.width) maxx = frame.width - 1;
+            if (miny < 0) miny = 0;
+            if (maxy >= frame.height) maxy = frame.height - 1;
+            for (int py = miny; py <= maxy; ++py) {
+                double y = py + 0.5;
+                size_t row = (size_t)py * (size_t)frame.width;
+                for (int px = minx; px <= maxx; ++px) {
+                    double x = px + 0.5;
+                    double w0 = (sb.x - sa.x) * (y - sa.y) - (sb.y - sa.y) * (x - sa.x);
+                    double w1 = (sc.x - sb.x) * (y - sb.y) - (sc.y - sb.y) * (x - sb.x);
+                    double w2 = (sa.x - sc.x) * (y - sc.y) - (sa.y - sc.y) * (x - sc.x);
+                    if (w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0) {
+                        double inv_z = (w1 * sa.inv_z + w2 * sb.inv_z + w0 * sc.inv_z) * inv_a;
+                        size_t idx = row + (size_t)px;
+                        if (inv_z > frame.depth[idx]) {
+                            frame.depth[idx] = inv_z;
+                            if (frame.faces) frame.faces[idx] = ~0u;
+                            if (rgb_buf) rgb_buf[idx] = shaded;
+                        }
+                    }
+                }
+            }
+            sb = sc;
+        }
+    }
+}
+
+static void draw_avatars(TtyFrame frame, TtyRGB *rgb_buf, Camera cam, TtyLights lights,
+                         const TtyAvatar *avatars, int count) {
+    if (!avatars || count <= 0) return;
+    lights.sun = unit(lights.sun);
+    const TtyRGB skin = {232, 188, 150};
+    const TtyRGB hair = {46, 36, 30};
+    const TtyRGB shoe = {34, 36, 42};
+    for (int i = 0; i < count; ++i) {
+        const TtyAvatar *av = &avatars[i];
+        TtyVertex feet = {av->x, av->y - 1.60, av->z};
+        double swing = sin((double)av->walk_phase) * 0.55;
+        TtyRGB shirt = (av->shirt.r | av->shirt.g | av->shirt.b) ? av->shirt : (TtyRGB){82, 178, 245};
+        TtyRGB pants = (av->pants.r | av->pants.g | av->pants.b) ? av->pants : (TtyRGB){48, 58, 82};
+        /* Legs (animated stride) */
+        draw_avatar_box(frame, rgb_buf, cam, lights, feet, av->yaw, -0.11, 0.34, 0.0, 0.085, 0.34, 0.095,  swing, pants);
+        draw_avatar_box(frame, rgb_buf, cam, lights, feet, av->yaw,  0.11, 0.34, 0.0, 0.085, 0.34, 0.095, -swing, pants);
+        /* Shoes */
+        draw_avatar_box(frame, rgb_buf, cam, lights, feet, av->yaw, -0.11, 0.06, 0.03, 0.09, 0.06, 0.12, 0.0, shoe);
+        draw_avatar_box(frame, rgb_buf, cam, lights, feet, av->yaw,  0.11, 0.06, 0.03, 0.09, 0.06, 0.12, 0.0, shoe);
+        /* Torso / Hoodie */
+        draw_avatar_box(frame, rgb_buf, cam, lights, feet, av->yaw, 0.0, 0.98, 0.0, 0.22, 0.30, 0.13, 0.0, shirt);
+        /* Arms (swing opposite to legs) */
+        draw_avatar_box(frame, rgb_buf, cam, lights, feet, av->yaw, -0.30, 0.96, 0.0, 0.075, 0.27, 0.085, -swing * 0.85, shirt);
+        draw_avatar_box(frame, rgb_buf, cam, lights, feet, av->yaw,  0.30, 0.96, 0.0, 0.075, 0.27, 0.085,  swing * 0.85, shirt);
+        /* Head + Hair Cap */
+        draw_avatar_box(frame, rgb_buf, cam, lights, feet, av->yaw, 0.0, 1.46, 0.0, 0.15, 0.16, 0.15, 0.0, skin);
+        draw_avatar_box(frame, rgb_buf, cam, lights, feet, av->yaw, 0.0, 1.59, -0.01, 0.16, 0.055, 0.16, 0.0, hair);
+    }
+}
+
 void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
                        TtyLights lights, const TtySunPass *shadow,
                        TtySubBuffer sbuf, TtyRGB *fg_rgb, TtyRGB *bg_rgb,
@@ -1819,6 +1960,9 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
                     (void)shade(sub_frame, &s, x, y, d, i);
                 }
             }
+        }
+        if (opts && opts->avatars && opts->avatar_count > 0) {
+            draw_avatars(sub_frame, sbuf.rgb, cam, lights, opts->avatars, opts->avatar_count);
         }
 
         const TtyRGB bg_col = opts ? opts->bg_color : (TtyRGB){0, 0, 0};
@@ -2081,6 +2225,9 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
                 }
                 (void)shade(sub_frame, &s, x, y, d, i);
             }
+        }
+        if (opts && opts->avatars && opts->avatar_count > 0) {
+            draw_avatars(sub_frame, sbuf.rgb, cam, lights, opts->avatars, opts->avatar_count);
         }
     } else {
         tty_light(sub_frame, mesh, view, lights, shadow, sbuf.rgb);
