@@ -257,13 +257,14 @@ EXPORT(render_shaped) void render_shaped(int cols, int rows, double aspect,
     }
 
     if (taa_enabled) {
+        int is_pure = (present_mode == TTY_PRESENT_PURE_ASCII);
         TtyTemporalOptions topts = {
-            .hysteresis = 0.58f,
-            .color_blend = 0.42f,
+            .hysteresis = is_pure ? 0.16f : 0.45f,
+            .color_blend = is_pure ? 0.24f : 0.40f,
             .motion_thresh = 3.2f,
-            .enable_blur = (present_mode != TTY_PRESENT_PIXELS_2X),
+            .enable_blur = (present_mode != TTY_PRESENT_PIXELS_2X && !is_pure),
         };
-        TtyRGB *taa_bg = (dual_color && present_mode != TTY_PRESENT_PURE_ASCII) ? out_bg : NULL;
+        TtyRGB *taa_bg = (dual_color && !is_pure) ? out_bg : NULL;
         tty_temporal(frame, view, out_fg, taa_bg, &temporal_hist, &topts);
     } else {
         temporal_hist.prev_width = 0;

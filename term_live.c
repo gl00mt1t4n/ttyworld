@@ -444,11 +444,14 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
         }
 
         if (taa_on) {
+            int is_pure = (present_mode == TTY_PRESENT_PURE_ASCII);
             TtyTemporalOptions topts = {
-                .hysteresis = 0.58f, .color_blend = 0.42f,
-                .motion_thresh = 3.2f, .enable_blur = (present_mode != TTY_PRESENT_PIXELS_2X),
+                .hysteresis = is_pure ? 0.16f : 0.45f,
+                .color_blend = is_pure ? 0.24f : 0.40f,
+                .motion_thresh = 3.2f,
+                .enable_blur = (present_mode != TTY_PRESENT_PIXELS_2X && !is_pure),
             };
-            TtyRGB *taa_bg = (present_mode != TTY_PRESENT_PURE_ASCII) ? bg : NULL;
+            TtyRGB *taa_bg = !is_pure ? bg : NULL;
             tty_temporal(frame, view, fg, taa_bg, &hist, &topts);
         }
 

@@ -1221,7 +1221,7 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
                                 int base_i = (int)(clamp01(lum) * (float)(len - 1) + 0.5f);
                                 /* Fade out world-hash jitter at far distances so distant
                                    foliage/stone reads smoothly instead of aliasing. */
-                                int jitter = (dist < 10.0) ? ((int)(h % 3u) - 1) : 0;
+                                int jitter = (dist < 10.0 && pmode_r != TTY_PRESENT_PURE_ASCII) ? ((int)(h % 3u) - 1) : 0;
                                 gi = base_i + jitter;
                                 if (gi < 0) gi = 0;
                                 if (gi >= len) gi = len - 1;
@@ -1713,7 +1713,7 @@ void tty_temporal(TtyFrame frame, TtyView view, TtyRGB *fg_rgb, TtyRGB *bg_rgb,
 
                 /* Reject disoccluded / mismatched depth surfaces. */
                 const double max_d = pd > pinv_z ? pd : pinv_z;
-                if (fabs(pd - pinv_z) > 0.18 * max_d) continue;
+                if (fabs(pd - pinv_z) > 0.10 * max_d) continue;
 
                 const char pg = hist->prev_glyphs[pidx];
                 const char cg = frame.glyphs[idx];
