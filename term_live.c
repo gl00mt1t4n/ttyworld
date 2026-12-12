@@ -152,8 +152,8 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
     fputs("\033[?1049h\033[?25l\033[?1002h\033[?1006h\033[>11u\033[2J", stdout);
     fflush(stdout);
 
-    /* True Minecraft walking speed (4.3 m/s on metric worlds, scaled for smaller scenes). */
-    double walk_speed = (is_hd_obs >= 1) ? 4.3 : (is_hd_taj ? 2.4 : 2.0);
+    /* Universal Minecraft-style human walking speed (4.3 m/s) across all scenes. */
+    const double walk_speed = 4.3;
     TtyView view;
     if (is_hd_obs == 2) {
         view = (TtyView){.yaw = -1.57, .pitch = 0.06, .distance = 0.0, .target = {-8.5, 1.65, 0.0}};

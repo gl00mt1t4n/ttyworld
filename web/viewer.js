@@ -79,14 +79,8 @@ let wasm, selected = 'taj_mahal_hd', request = 0, pending = 0;
 let camera, currentTime, pointer;
 let metricScene, ground;
 let floorY = 0, velX = 0, velY = 0, velZ = 0, onGround = true, jumpsUsed = 0, flying = false;
-const GRAVITY = 24.0, JUMP_VEL_1 = 7.2, JUMP_VEL_2 = 6.8;
+const WALK_SPEED = 4.3, GRAVITY = 24.0, JUMP_VEL_1 = 7.2, JUMP_VEL_2 = 6.8;
 const keys = new Set(), commands = new Set(['w','a','s','d',' ','Shift','ArrowLeft','ArrowRight','ArrowUp','ArrowDown']);
-
-function walkSpeedFor(name) {
-  if (name === 'sponza' || name === 'observatory_hd' || name === 'observatory') return 4.3;
-  if (name === 'taj_mahal_hd') return 2.4;
-  return 2.0;
-}
 
 function resetView() {
   if (metricScene) {
@@ -127,8 +121,7 @@ function draw(time) {
     const fwd = active('w') - active('s');
     const side = active('d') - active('a');
     const flyVert = flying ? (active(' ') - active('Shift')) : 0;
-    const baseSpeed = walkSpeedFor(selected);
-    const maxSpeed = flying ? baseSpeed * 1.45 : baseSpeed;
+    const maxSpeed = flying ? WALK_SPEED * 1.45 : WALK_SPEED;
     if (metricScene) {
       move(camera, fwd, side, seconds, ground, flyVert);
       if (!flying) {
