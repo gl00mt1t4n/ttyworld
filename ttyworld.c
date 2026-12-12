@@ -910,3 +910,141 @@ void tty_postprocess(TtyFrame frame, TtyRGB *fg_rgb, TtyRGB *bg_rgb,
         }
     }
 }
+
+void tty_temporal(TtyFrame frame, TtyView view, TtyRGB *fg_rgb, TtyRGB *bg_rgb,
+                  TtyTemporalHistory *hist, const TtyTemporalOptions *opts) {
+    if (!hist || !hist->prev_glyphs || !hist->prev_depth || !frame.glyphs || !frame.depth) return;
+    const int width = frame.width, height = frame.height;
+    if (width <= 0 || height <= 0) return;
+    const size_t count = (size_t)width * (size_t)height;
+
+    const float hyst = opts ? clamp01(opts->hysteresis) : 0.30f;
+    const float cblend = opts ? (opts->color_blend < 0.0f ? 0.0f : (opts->color_blend > 0.85f ? 0.85f : opts->color_blend)) : 0.30f;
+    const float mthresh = (opts && opts->motion_thresh > 0.1f) ? opts->motion_thresh : 2.5f;
+    const int enable_blur = opts ? opts->enable_blur : 1;
+
+    if (hist->prev_width == width && hist->prev_height == height) {
+        const Camera cam = camera_for(view);
+        const Camera pcam = camera_for(hist->prev_view);
+        const TtyVertex pt0 = pcam.target;
+        const double pz0 = pcam.cy * pt0.z - pcam.sy * pt0.x;
+        const double ptx = -(pcam.cy * pt0.x + pcam.sy * pt0.z);
+        const double pty = -(pcam.cp * pt0.y - pcam.sp * pz0);
+        const double ptz = pcam.distance - (pcam.sp * pt0.y + pcam.cp * pz0);
+        const double half_w = width * 0.5;
+        const double half_h = height * 0.5;
+
+        for (int cy = 0; cy < height; ++cy) {
+            const size_t row = (size_t)cy * (size_t)width;
+            for (int cx = 0; cx < width; ++cx) {
+                const size_t idx = row + (size_t)cx;
+                const double d = frame.depth[idx];
+                if (d <= 0.0) continue;
+
+                /* Unproject current cell center to 3D world point. */
+                const double scale = 2.0 / (height * d);
+                const double vx = (cx + 0.5 - half_w) * frame.cell_aspect * scale;
+                const double vy = (half_h - cy - 0.5) * scale;
+                const double vz = 1.0 / d - cam.distance;
+                const double ry = cam.cp * vy + cam.sp * vz;
+                const double rz = cam.cp * vz - cam.sp * vy;
+                const TtyVertex wp = {
+                    cam.cy * vx - cam.sy * rz + cam.target.x,
+                    ry + cam.target.y,
+                    cam.sy * vx + cam.cy * rz + cam.target.z,
+                };
+
+                /* Reproject world point into previous camera frame. */
+                const double cz = pcam.cy * wp.z - pcam.sy * wp.x;
+                const double pcx = pcam.cy * wp.x + pcam.sy * wp.z + ptx;
+                const double pcy = pcam.cp * wp.y - pcam.sp * cz + pty;
+                const double pcz = pcam.sp * wp.y + pcam.cp * cz + ptz;
+                if (pcz < near_z) continue;
+
+                const double pinv_z = 1.0 / pcz;
+                const double pscale = half_h * pinv_z;
+                const double prev_x = half_w + pcx * pscale / frame.cell_aspect;
+                const double prev_y = half_h - pcy * pscale;
+
+                const double mvx = (cx + 0.5) - prev_x;
+                const double mvy = (cy + 0.5) - prev_y;
+                const double speed = sqrt(mvx * mvx + mvy * mvy);
+
+                /* Typographic motion blur on fast camera whip-pans. */
+                if (enable_blur && speed >= (double)mthresh) {
+                    const double ax = mvx * frame.cell_aspect;
+                    const double ay = mvy;
+                    const double aax = fabs(ax), aay = fabs(ay);
+                    char streak;
+                    if (aax >= aay * 2.2) {
+                        if (speed >= (double)mthresh * 1.8) streak = '=';
+                        else streak = ((cx + cy) & 1) ? '~' : '-';
+                    } else if (aay >= aax * 2.2) {
+                        streak = '|';
+                    } else if (ax * ay > 0.0) {
+                        streak = '\\';
+                    } else {
+                        streak = '/';
+                    }
+                    frame.glyphs[idx] = streak;
+                    continue;
+                }
+
+                const int ix = (int)floor(prev_x);
+                const int iy = (int)floor(prev_y);
+                if (ix < 0 || ix >= width || iy < 0 || iy >= height) continue;
+
+                const size_t pidx = (size_t)iy * (size_t)width + (size_t)ix;
+                const double pd = hist->prev_depth[pidx];
+                if (pd <= 0.0) continue;
+
+                /* Reject disoccluded / mismatched depth surfaces. */
+                const double max_d = pd > pinv_z ? pd : pinv_z;
+                if (fabs(pd - pinv_z) > 0.12 * max_d) continue;
+
+                const char pg = hist->prev_glyphs[pidx];
+                const char cg = frame.glyphs[idx];
+                if (pg >= TTY_FONT_FIRST_CHAR + 1 && pg < TTY_FONT_FIRST_CHAR + TTY_FONT_GLYPH_COUNT &&
+                    cg >= TTY_FONT_FIRST_CHAR + 1 && cg < TTY_FONT_FIRST_CHAR + TTY_FONT_GLYPH_COUNT) {
+                    if (cg != pg && hyst > 0.0f) {
+                        const TtyGlyphShape *sp = &tty_font_shapes[pg - TTY_FONT_FIRST_CHAR];
+                        const TtyGlyphShape *sc = &tty_font_shapes[cg - TTY_FONT_FIRST_CHAR];
+                        float dist2 = 0.0f;
+                        for (int k = 0; k < 8; ++k) {
+                            float dk = sc->w[k] - sp->w[k];
+                            dist2 += dk * dk;
+                        }
+                        float shape_dist = (float)sqrt((double)(dist2 * 0.125f));
+                        float dens_dist = abs_f(sc->density - sp->density);
+                        float delta = shape_dist * 0.7f + dens_dist * 0.3f;
+                        if (delta < hyst) {
+                            frame.glyphs[idx] = pg;
+                        }
+                    }
+                }
+
+                if (cblend > 0.0f) {
+                    if (fg_rgb && hist->prev_fg)
+                        fg_rgb[idx] = lerp_rgb(fg_rgb[idx], hist->prev_fg[pidx], cblend);
+                    if (bg_rgb && hist->prev_bg)
+                        bg_rgb[idx] = lerp_rgb(bg_rgb[idx], hist->prev_bg[pidx], cblend);
+                }
+            }
+        }
+    }
+
+    /* Update caller-owned history buffers (memcpy only, zero allocations). */
+    for (size_t i = 0; i < count; ++i) {
+        hist->prev_glyphs[i] = frame.glyphs[i];
+        hist->prev_depth[i] = frame.depth[i];
+    }
+    if (fg_rgb && hist->prev_fg) {
+        for (size_t i = 0; i < count; ++i) hist->prev_fg[i] = fg_rgb[i];
+    }
+    if (bg_rgb && hist->prev_bg) {
+        for (size_t i = 0; i < count; ++i) hist->prev_bg[i] = bg_rgb[i];
+    }
+    hist->prev_view = view;
+    hist->prev_width = width;
+    hist->prev_height = height;
+}

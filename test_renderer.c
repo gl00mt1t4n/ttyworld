@@ -272,7 +272,64 @@ int main(void) {
         assert(wg != fg_ch);
     }
 
+    /* PR-10: Temporal coherence ("ASCII TAA") & typographic motion blur (zero allocs). */
+    {
+        char prev_g[64], snap_g[64];
+        double prev_d[64];
+        TtyRGB prev_fg[64], prev_bg[64], out_fg[64], out_bg[64];
+        double s_depth[8 * TTY_SUB_X * 8 * TTY_SUB_Y];
+        unsigned s_faces[8 * TTY_SUB_X * 8 * TTY_SUB_Y];
+        TtyRGB s_rgb[8 * TTY_SUB_X * 8 * TTY_SUB_Y];
+        TtySubBuffer sbuf = {s_depth, s_faces, s_rgb};
+        TtyShapeOptions sopts = {.dual_color = 1, .crease_boost = 1, .world_anchor = 1};
+        TtyTemporalHistory hist = {
+            .prev_glyphs = prev_g, .prev_depth = prev_d,
+            .prev_fg = prev_fg, .prev_bg = prev_bg,
+            .prev_width = 0, .prev_height = 0,
+        };
+        TtyTemporalOptions topts = {
+            .hysteresis = 0.35f, .color_blend = 0.35f,
+            .motion_thresh = 1.5f, .enable_blur = 1,
+        };
+
+        /* 1. Sub-pixel jittered camera frames -> > 98% frame-to-frame glyph stability. */
+        TtyView v0 = {.yaw = 0.2, .pitch = -0.5, .distance = 4.5, .target = overhead.target};
+        tty_render_shaped(f, mesh, v0, light, NULL, sbuf, out_fg, out_bg, &sopts);
+        tty_temporal(f, v0, out_fg, out_bg, &hist, &topts);
+        memcpy(snap_g, f.glyphs, 64);
+        int occ = 0;
+        for (int i = 0; i < 64; ++i) occ += (f.depth[i] > 0.0);
+        assert(occ > 10);
+
+        TtyView v1 = {.yaw = 0.2005, .pitch = -0.5003, .distance = 4.5, .target = overhead.target};
+        tty_render_shaped(f, mesh, v1, light, NULL, sbuf, out_fg, out_bg, &sopts);
+        tty_temporal(f, v1, out_fg, out_bg, &hist, &topts);
+        int same = 0;
+        for (int i = 0; i < 64; ++i) same += (f.glyphs[i] == snap_g[i]);
+        assert(same >= 63); /* >= 98.4% stability */
+
+        /* 2. Synthetic high-velocity horizontal whip-pan triggers horizontal streak glyphs. */
+        TtyView v_pan = {.yaw = 0.2005 + 0.65, .pitch = -0.5003, .distance = 4.5, .target = overhead.target};
+        tty_render_shaped(f, mesh, v_pan, light, NULL, sbuf, out_fg, out_bg, &sopts);
+        tty_temporal(f, v_pan, out_fg, out_bg, &hist, &topts);
+        int h_streaks = 0;
+        for (int i = 0; i < 64; ++i) {
+            if (f.glyphs[i] == '-' || f.glyphs[i] == '=' || f.glyphs[i] == '~') ++h_streaks;
+        }
+        assert(h_streaks > 0);
+
+        /* 3. Synthetic high-velocity diagonal whip-pan triggers diagonal streak glyphs. */
+        TtyView v_diag = {.yaw = v_pan.yaw + 0.55, .pitch = v_pan.pitch + 0.45, .distance = 4.5, .target = overhead.target};
+        tty_render_shaped(f, mesh, v_diag, light, NULL, sbuf, out_fg, out_bg, &sopts);
+        tty_temporal(f, v_diag, out_fg, out_bg, &hist, &topts);
+        int d_streaks = 0;
+        for (int i = 0; i < 64; ++i) {
+            if (f.glyphs[i] == '/' || f.glyphs[i] == '\\') ++d_streaks;
+        }
+        assert(d_streaks > 0);
+    }
+
     rendering = 0;
     assert(cells[0] == '!' && cells[65] == '!' && depths[0] == -1 && depths[65] == -1);
-    puts("PASS: depth, shared edges, clipping, bounds, sun shadows, night lamp, shape matching, FG/BG color, SSAO/fog/bloom, materials/anchoring, and no heap calls");
+    puts("PASS: depth, shared edges, clipping, bounds, sun shadows, night lamp, shape matching, FG/BG color, SSAO/fog/bloom, materials/anchoring, temporal TAA/blur, and no heap calls");
 }

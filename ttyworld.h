@@ -119,4 +119,27 @@ typedef struct {
 void tty_postprocess(TtyFrame frame, TtyRGB *fg_rgb, TtyRGB *bg_rgb,
                      TtyPostBuffer scratch, const TtyPostOptions *opts);
 
+/* Temporal coherence ("ASCII TAA") & typographic motion blur (PR-10). */
+typedef struct {
+    char *prev_glyphs;   /* Caller-owned width * height previous-frame glyphs. */
+    double *prev_depth;  /* Caller-owned width * height previous-frame depths. */
+    TtyRGB *prev_fg;     /* Optional width * height previous-frame FG RGB. */
+    TtyRGB *prev_bg;     /* Optional width * height previous-frame BG RGB. */
+    TtyView prev_view;   /* Previous frame camera view. */
+    int prev_width;      /* Previous frame width (0 = no history yet). */
+    int prev_height;     /* Previous frame height. */
+} TtyTemporalHistory;
+
+typedef struct {
+    float hysteresis;    /* Perceptual shape-distance margin [0, 1] to keep prior glyph. */
+    float color_blend;   /* Temporal RGB EMA blend toward history [0, 0.85]. */
+    float motion_thresh; /* Screen-space speed (cells/frame) for streak motion blur. */
+    int enable_blur;     /* 1: directional typographic motion streaks on fast motion. */
+} TtyTemporalOptions;
+
+/* 3D reprojection, anti-flicker hysteresis, and directional motion-blur streaks.
+   Updates hist with the stabilized current frame. Zero steady-state allocations. */
+void tty_temporal(TtyFrame frame, TtyView view, TtyRGB *fg_rgb, TtyRGB *bg_rgb,
+                  TtyTemporalHistory *hist, const TtyTemporalOptions *opts);
+
 #endif

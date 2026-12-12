@@ -20,6 +20,18 @@ static TtyRGB out_bg[out_cells];
 static float bloom_r[out_cells];
 static float bloom_g[out_cells];
 static float bloom_b[out_cells];
+static char prev_glyphs[out_cells];
+static double prev_depth[out_cells];
+static TtyRGB prev_fg[out_cells];
+static TtyRGB prev_bg[out_cells];
+static TtyTemporalHistory temporal_hist = {
+    .prev_glyphs = prev_glyphs,
+    .prev_depth = prev_depth,
+    .prev_fg = prev_fg,
+    .prev_bg = prev_bg,
+    .prev_width = 0,
+    .prev_height = 0,
+};
 static double shadow_depth[128 * 128];
 static ObjMesh models[2];
 static double model_extent[2] = {7.0, 7.0};
@@ -73,6 +85,8 @@ EXPORT(load) size_t load(size_t bytes, int built_in) {
     model_extent[active ^ 1] = fmin(200.0, ext * 1.25);
     active ^= 1;
     ++mesh_version;
+    temporal_hist.prev_width = 0;
+    temporal_hist.prev_height = 0;
     return 0;
 }
 
@@ -91,7 +105,8 @@ EXPORT(render_shaped) void render_shaped(int cols, int rows, double aspect,
                                          double x, double y, double z,
                                          int preset, int atmo,
                                          int dual_color, int crease_boost,
-                                         int world_anchor, double time_phase) {
+                                         int world_anchor, double time_phase,
+                                         int taa_enabled) {
     if (cols <= 0 || rows <= 0 || cols > out_cells / rows || !(aspect > 0)) return;
     if (cols * TTY_SUB_X > cells / (rows * TTY_SUB_Y)) return;
     TtyMesh mesh = current();
@@ -158,5 +173,18 @@ EXPORT(render_shaped) void render_shaped(int cols, int rows, double aspect,
             .bloom_intensity = preset == 2 ? 0.80f : 0.45f,
         };
         tty_postprocess(frame, out_fg, dual_color ? out_bg : NULL, pbuf, &popts);
+    }
+
+    if (taa_enabled) {
+        TtyTemporalOptions topts = {
+            .hysteresis = 0.32f,
+            .color_blend = 0.30f,
+            .motion_thresh = 3.0f,
+            .enable_blur = 1,
+        };
+        tty_temporal(frame, view, out_fg, dual_color ? out_bg : NULL, &temporal_hist, &topts);
+    } else {
+        temporal_hist.prev_width = 0;
+        temporal_hist.prev_height = 0;
     }
 }

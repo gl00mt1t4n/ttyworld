@@ -12,6 +12,7 @@ const densitySelect = document.querySelector('#density');
 const presetSelect = document.querySelector('#preset');
 const atmoCheck = document.querySelector('#atmo');
 const anchorCheck = document.querySelector('#anchor');
+const taaCheck = document.querySelector('#taa');
 const file = document.querySelector('#file');
 const status = document.querySelector('#status');
 const keysHelp = document.querySelector('#keys');
@@ -20,6 +21,7 @@ let shapedCellPx = Number(densitySelect?.value) || 14;
 let timePreset = Number(presetSelect?.value) || 0;
 let atmoEnabled = atmoCheck ? atmoCheck.checked : true;
 let anchorEnabled = anchorCheck ? anchorCheck.checked : true;
+let taaEnabled = taaCheck ? taaCheck.checked : true;
 let floor;
 
 const probe = globalThis.ttyworldProbe;
@@ -114,7 +116,8 @@ function draw(time) {
     }
     wasm.render_shaped(cols, rows, cellW / cellH, yaw, pitch, distance, x, y, z,
                        timePreset, Number(atmoEnabled), 1, 1,
-                       Number(anchorEnabled), (time || performance.now()) * 0.001);
+                       Number(anchorEnabled), (time || performance.now()) * 0.001,
+                       Number(taaEnabled));
     const buf = wasm.memory.buffer;
     const count = cols * rows;
     const glyphs = new Uint8Array(buf, wasm.glyphs_ptr(), count);
@@ -276,6 +279,10 @@ try {
   });
   anchorCheck?.addEventListener('change', () => {
     anchorEnabled = anchorCheck.checked;
+    redraw();
+  });
+  taaCheck?.addEventListener('change', () => {
+    taaEnabled = taaCheck.checked;
     redraw();
   });
   file.addEventListener('change', () => {
