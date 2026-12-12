@@ -20,7 +20,7 @@ const scenes = [
   {
     name: 'taj_mahal_hd',
     obj: 'web/scenes/taj_mahal_hd.obj',
-    cam: { yaw: -0.28, pitch: -0.06, distance: 0.0, x: -1.12, y: 0.45, z: -4.3 },
+    cam: { yaw: 0.0, pitch: 0.08, distance: 0.0, x: 0.0, y: -0.35, z: -4.2 },
   },
   {
     name: 'observatory_hd',

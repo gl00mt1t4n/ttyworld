@@ -79,7 +79,7 @@ function resetView() {
   } else if (selected === 'observatory' || selected === 'observatory_hd') {
     camera = {yaw: 0, pitch: .04, distance: 0, x: 0, y: 1.65, z: -8};
   } else if (selected === 'taj_mahal_hd') {
-    camera = {yaw: -.28, pitch: -.06, distance: 0, x: -1.12, y: .45, z: -4.3};
+    camera = {yaw: 0, pitch: .08, distance: 0, x: 0, y: -.35, z: -4.2};
   } else if (selected === 'taj_mahal') {
     camera = {yaw: -.34, pitch: -.11, distance: 0, x: -.65, y: .21, z: -1.83};
   } else {
@@ -386,7 +386,7 @@ try {
   }
   const initial = new URLSearchParams(location.search).get('scene') || 'taj_mahal_hd';
   await choose(probe?.scene ?? initial);
-  if (!probe && selected === 'purdue') (isCanvasMode(renderMode) ? canvas : view).focus({preventScroll: true});
+  if (!probe) (isCanvasMode(renderMode) ? canvas : view).focus({preventScroll: true});
   if (probe) probe.draw = pose => {
     cancelAnimationFrame(pending);
     camera = {...pose};

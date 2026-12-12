@@ -162,7 +162,7 @@ int main(int argc, char **argv) {
         TtyFrame df = {width, height, 0.5, dg, dd, NULL};
         TtyView dv = is_hd_obs
             ? (TtyView){.yaw = 0.0, .pitch = 0.04, .distance = 0.0, .target = {0.0, 1.65, -8.0}}
-            : (TtyView){.yaw = -0.28, .pitch = -0.06, .distance = 0.0, .target = {-1.12, 0.45, -4.3}};
+            : (TtyView){.yaw = 0.0, .pitch = 0.08, .distance = 0.0, .target = {0.0, -0.35, -4.2}};
         TtyLights dl = {.sun = {-2.5, 3.2, -1.8}, .ambient = 0.06, .direct = 0.60};
         TtySunPass dsun = tty_shadow(mesh, dl.sun, (TtyShadow){dmap, 128, shadow_ext});
         TtyRGB sky_t = {12, 26, 52}, sky_h = {62, 92, 128};

@@ -142,7 +142,7 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
     if (is_hd_obs) {
         view = (TtyView){.yaw = 0.0, .pitch = 0.04, .distance = 0.0, .target = {0.0, 1.65, -8.0}};
     } else if (is_hd_taj) {
-        view = (TtyView){.yaw = -0.28, .pitch = -0.06, .distance = 0.0, .target = {-1.12, 0.45, -4.3}};
+        view = (TtyView){.yaw = 0.0, .pitch = 0.08, .distance = 0.0, .target = {0.0, -0.35, -4.2}};
     } else {
         view = (TtyView){.yaw = 0.0, .pitch = 0.06, .distance = 0.0,
                          .target = {0.0, model_extent * 0.05, -model_extent * 1.45}};
