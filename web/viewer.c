@@ -39,6 +39,8 @@ static double shadow_depth[128 * 128];
 static ObjMesh models[2];
 static TtyChunk chunk_buf[2][TTY_MAX_CHUNKS];
 static unsigned chunk_tris[2][OBJ_ITEMS];
+static TtyProjVert vert_cache_buf[OBJ_ITEMS];
+static unsigned vert_stamp_buf[OBJ_ITEMS];
 static TtyChunkGrid chunk_grids[2];
 static double model_extent[2] = {7.0, 7.0};
 static unsigned active;
@@ -96,7 +98,12 @@ EXPORT(load) size_t load(size_t bytes, int built_in) {
         .chunk_count = 0,
         .tri_indices = chunk_tris[slot],
         .tri_cap = OBJ_ITEMS,
+        .vert_cache = vert_cache_buf,
+        .vert_stamp = vert_stamp_buf,
+        .vert_cap = OBJ_ITEMS,
+        .frame_stamp = 0,
     };
+    memset(vert_stamp_buf, 0, next->vertices_used * sizeof *vert_stamp_buf);
     tty_build_chunks((TtyMesh){next->vertices, next->triangles, next->triangles_used}, &chunk_grids[slot]);
     active = slot;
     ++mesh_version;

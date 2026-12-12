@@ -1,3 +1,9 @@
+#if defined(TTY_PTHREADS) && !defined(__wasm__)
+#define _POSIX_C_SOURCE 200809L
+#include <pthread.h>
+#include <unistd.h>
+#endif
+
 #include "ttyworld.h"
 #include "font_shapes.h"
 #include "ttyworld_codec.h"
@@ -255,9 +261,17 @@ static Camera camera_for(TtyView view) {
 typedef struct { float x, y, inv_z; } ScreenVertexF;
 
 /* Juan Pineda / ryg incremental DDA half-space depth+face rasterizer (float, zero shading branch). */
-static void raster_depth_dda(double *restrict depth_buf, unsigned *restrict face_buf,
-                             int fw, int fh,
-                             ScreenVertexF a, ScreenVertexF b, ScreenVertexF c, unsigned face) {
+static void raster_depth_dda_band(double *restrict depth_buf, unsigned *restrict face_buf,
+                                  int fw, int band_y0, int band_y1,
+                                  ScreenVertexF a, ScreenVertexF b, ScreenVertexF c, unsigned face) {
+    float min_y = a.y < b.y ? (a.y < c.y ? a.y : c.y) : (b.y < c.y ? b.y : c.y);
+    float max_y = a.y > b.y ? (a.y > c.y ? a.y : c.y) : (b.y > c.y ? b.y : c.y);
+    int top = (int)ceilf(min_y - 0.5f);
+    int bottom = (int)floorf(max_y - 0.5f);
+    if (top < band_y0) top = band_y0;
+    if (bottom >= band_y1) bottom = band_y1 - 1;
+    if (top > bottom) return;
+
     float min_x = a.x < b.x ? (a.x < c.x ? a.x : c.x) : (b.x < c.x ? b.x : c.x);
     float max_x = a.x > b.x ? (a.x > c.x ? a.x : c.x) : (b.x > c.x ? b.x : c.x);
     int left = (int)ceilf(min_x - 0.5f);
@@ -265,14 +279,6 @@ static void raster_depth_dda(double *restrict depth_buf, unsigned *restrict face
     if (left < 0) left = 0;
     if (right >= fw) right = fw - 1;
     if (left > right) return;
-
-    float min_y = a.y < b.y ? (a.y < c.y ? a.y : c.y) : (b.y < c.y ? b.y : c.y);
-    float max_y = a.y > b.y ? (a.y > c.y ? a.y : c.y) : (b.y > c.y ? b.y : c.y);
-    int top = (int)ceilf(min_y - 0.5f);
-    int bottom = (int)floorf(max_y - 0.5f);
-    if (top < 0) top = 0;
-    if (bottom >= fh) bottom = fh - 1;
-    if (top > bottom) return;
 
     float area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
     if (area == 0.0f) return;
@@ -284,7 +290,6 @@ static void raster_depth_dda(double *restrict depth_buf, unsigned *restrict face
     float dv_x = -(a.y - c.y), dv_y = (a.x - c.x);
     float dw_x = -(b.y - a.y), dw_y = (b.x - a.x);
 
-    /* Top-left fill-rule bias so shared edges never crack or double-draw. */
     float px0 = (float)left + 0.5f;
     float py0 = (float)top + 0.5f;
     float u_row = (c.x - b.x) * (py0 - b.y) - (c.y - b.y) * (px0 - b.x);
@@ -319,7 +324,188 @@ static void raster_depth_dda(double *restrict depth_buf, unsigned *restrict face
     }
 }
 
-static void draw_chunks(TtyFrame frame, TtyMesh mesh, const TtyChunkGrid *grid,
+static inline void raster_depth_dda(double *restrict depth_buf, unsigned *restrict face_buf,
+                                    int fw, int fh,
+                                    ScreenVertexF a, ScreenVertexF b, ScreenVertexF c, unsigned face) {
+    raster_depth_dda_band(depth_buf, face_buf, fw, 0, fh, a, b, c, face);
+}
+
+#if defined(TTY_PTHREADS) && !defined(__wasm__)
+enum { TTY_MAX_WORKERS = 8 };
+typedef void (*TtyPoolFn)(int tid, int nthreads, void *ctx);
+static pthread_t g_workers[TTY_MAX_WORKERS];
+static pthread_mutex_t g_pool_mtx = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_pool_go = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t g_pool_done = PTHREAD_COND_INITIALIZER;
+static int g_pool_threads = 1;
+static int g_pool_stop = 0;
+static unsigned g_pool_gen = 0;
+static int g_pool_finished = 0;
+static TtyPoolFn g_pool_fn = NULL;
+static void *g_pool_ctx = NULL;
+
+static void *tty_worker_main(void *arg) {
+    int tid = (int)(size_t)arg;
+    unsigned seen = 0;
+    for (;;) {
+        pthread_mutex_lock(&g_pool_mtx);
+        while (!g_pool_stop && g_pool_gen == seen) {
+            pthread_cond_wait(&g_pool_go, &g_pool_mtx);
+        }
+        if (g_pool_stop) {
+            pthread_mutex_unlock(&g_pool_mtx);
+            return NULL;
+        }
+        seen = g_pool_gen;
+        TtyPoolFn fn = g_pool_fn;
+        void *ctx = g_pool_ctx;
+        int nt = g_pool_threads;
+        pthread_mutex_unlock(&g_pool_mtx);
+
+        if (fn) fn(tid, nt, ctx);
+
+        pthread_mutex_lock(&g_pool_mtx);
+        if (++g_pool_finished == nt - 1) pthread_cond_signal(&g_pool_done);
+        pthread_mutex_unlock(&g_pool_mtx);
+    }
+}
+
+static void tty_pool_run(TtyPoolFn fn, void *ctx) {
+    if (g_pool_threads <= 1) {
+        fn(0, 1, ctx);
+        return;
+    }
+    pthread_mutex_lock(&g_pool_mtx);
+    g_pool_fn = fn;
+    g_pool_ctx = ctx;
+    g_pool_finished = 0;
+    ++g_pool_gen;
+    pthread_cond_broadcast(&g_pool_go);
+    pthread_mutex_unlock(&g_pool_mtx);
+
+    fn(0, g_pool_threads, ctx);
+
+    pthread_mutex_lock(&g_pool_mtx);
+    while (g_pool_finished < g_pool_threads - 1) {
+        pthread_cond_wait(&g_pool_done, &g_pool_mtx);
+    }
+    pthread_mutex_unlock(&g_pool_mtx);
+}
+
+void tty_threads_init(int num_threads) {
+    if (g_pool_threads > 1) return;
+    if (num_threads <= 0) {
+        long n = sysconf(_SC_NPROCESSORS_ONLN);
+        num_threads = (n > 1) ? (int)n : 1;
+    }
+    if (num_threads > TTY_MAX_WORKERS) num_threads = TTY_MAX_WORKERS;
+    if (num_threads <= 1) return;
+    g_pool_stop = 0;
+    g_pool_gen = 0;
+    g_pool_threads = num_threads;
+    for (int t = 1; t < num_threads; ++t) {
+        if (pthread_create(&g_workers[t], NULL, tty_worker_main, (void *)(size_t)t) != 0) {
+            g_pool_threads = t;
+            break;
+        }
+    }
+}
+
+void tty_threads_shutdown(void) {
+    if (g_pool_threads <= 1) return;
+    pthread_mutex_lock(&g_pool_mtx);
+    g_pool_stop = 1;
+    pthread_cond_broadcast(&g_pool_go);
+    pthread_mutex_unlock(&g_pool_mtx);
+    for (int t = 1; t < g_pool_threads; ++t) {
+        pthread_join(g_workers[t], NULL);
+    }
+    g_pool_threads = 1;
+    g_pool_stop = 0;
+}
+
+typedef struct {
+    TtyFrame frame;
+    TtyMesh mesh;
+    const TtyChunkGrid *grid;
+    const unsigned *vis_id;
+    const unsigned char *vis_no_clip;
+    const int *vis_y0;
+    const int *vis_y1;
+    unsigned n_vis;
+} MtRasterCtx;
+
+static void mt_raster_band(int tid, int nt, void *vctx) {
+    const MtRasterCtx *c = (const MtRasterCtx *)vctx;
+    int fh = c->frame.height;
+    int by0 = (fh * tid) / nt;
+    int by1 = (fh * (tid + 1)) / nt;
+    if (by0 >= by1) return;
+    const TtyTriangle *restrict tris = c->mesh.triangles;
+    const unsigned *restrict tids = c->grid->tri_indices;
+    const TtyProjVert *restrict vcache = c->grid->vert_cache;
+    for (unsigned vi = 0; vi < c->n_vis; ++vi) {
+        if (!c->vis_no_clip[vi]) continue;
+        if (c->vis_y1[vi] < by0 || c->vis_y0[vi] >= by1) continue;
+        const TtyChunk *ch = &c->grid->chunks[c->vis_id[vi]];
+        const unsigned end = ch->start + ch->count;
+        for (unsigned k = ch->start; k < end; ++k) {
+            unsigned fi = tids[k];
+            TtyTriangle t = tris[fi];
+            TtyProjVert pa = vcache[t.a], pb = vcache[t.b], pc = vcache[t.c];
+            ScreenVertexF sa = {pa.x, pa.y, pa.inv_z};
+            ScreenVertexF sb = {pb.x, pb.y, pb.inv_z};
+            ScreenVertexF sc = {pc.x, pc.y, pc.inv_z};
+            raster_depth_dda_band(c->frame.depth, c->frame.faces, c->frame.width, by0, by1, sa, sb, sc, fi);
+        }
+    }
+}
+
+typedef struct {
+    TtyFrame sub_frame;
+    TtyMesh mesh;
+    Shading base_s;
+    TtyVertex eye;
+    const double *sub_depth;
+    const unsigned *sub_faces;
+} MtShadeCtx;
+
+static void mt_shade_band(int tid, int nt, void *vctx) {
+    const MtShadeCtx *c = (const MtShadeCtx *)vctx;
+    int sh = c->sub_frame.height;
+    int sw = c->sub_frame.width;
+    int y0 = (sh * tid) / nt;
+    int y1 = (sh * (tid + 1)) / nt;
+    Shading s = c->base_s;
+    unsigned last_face = ~0u;
+    for (int y = y0; y < y1; ++y) {
+        size_t row = (size_t)y * (size_t)sw;
+        for (int x = 0; x < sw; ++x) {
+            size_t i = row + (size_t)x;
+            double d = c->sub_depth[i];
+            if (d == 0.0) continue;
+            unsigned face = c->sub_faces[i];
+            if (face != last_face) {
+                last_face = face;
+                TtyTriangle t = c->mesh.triangles[face];
+                TtyVertex v0 = c->mesh.vertices[t.a];
+                TtyVertex v1 = c->mesh.vertices[t.b];
+                TtyVertex v2 = c->mesh.vertices[t.c];
+                TtyVertex n = unit(cross(sub(v1, v0), sub(v2, v0)));
+                if (dot(n, sub(c->eye, v0)) < 0) n = (TtyVertex){-n.x, -n.y, -n.z};
+                s.normal = n;
+                s.albedo = unpack565(t.color565);
+            }
+            (void)shade(c->sub_frame, &s, x, y, d, i);
+        }
+    }
+}
+#else
+void tty_threads_init(int num_threads) { (void)num_threads; }
+void tty_threads_shutdown(void) {}
+#endif
+
+static void draw_chunks(TtyFrame frame, TtyMesh mesh, TtyChunkGrid *grid,
                         Camera camera, Shading *shading) {
     if (!grid || grid->chunk_count == 0 || !grid->chunks || !grid->tri_indices) {
         draw(frame, mesh, camera, shading);
@@ -342,6 +528,17 @@ static void draw_chunks(TtyFrame frame, TtyMesh mesh, const TtyChunkGrid *grid,
     const float proj_y = hh;
     const float proj_x = (float)((double)frame.height * 0.5 / frame.cell_aspect);
     const int use_fast_dda = (shading == NULL);
+    TtyProjVert *restrict vcache = (use_fast_dda && grid->vert_cache && grid->vert_stamp && grid->vert_cap > 0)
+                                   ? grid->vert_cache : NULL;
+    unsigned *restrict vstamp = vcache ? grid->vert_stamp : NULL;
+    unsigned stamp = 0;
+    if (vcache) {
+        if (++grid->frame_stamp == 0) {
+            memset(vstamp, 0, grid->vert_cap * sizeof *vstamp);
+            grid->frame_stamp = 1;
+        }
+        stamp = grid->frame_stamp;
+    }
 
     /* Exact camera-space frustum half-slopes (with small epsilon margin). */
     const double hx = ((double)frame.width * frame.cell_aspect / (double)frame.height) * 1.01;
@@ -411,6 +608,86 @@ static void draw_chunks(TtyFrame frame, TtyMesh mesh, const TtyChunkGrid *grid,
         vis_no_clip[j] = nc;
     }
 
+#if defined(TTY_PTHREADS) && !defined(__wasm__)
+    if (g_pool_threads > 1 && use_fast_dda && vcache && n_vis > 0) {
+        int vis_y0[TTY_MAX_CHUNKS];
+        int vis_y1[TTY_MAX_CHUNKS];
+        const TtyVertex *restrict verts = mesh.vertices;
+        const TtyTriangle *restrict tris = mesh.triangles;
+        const unsigned *restrict tids = grid->tri_indices;
+        for (unsigned vi = 0; vi < n_vis; ++vi) {
+            if (!vis_no_clip[vi]) { vis_y0[vi] = 0; vis_y1[vi] = frame.height - 1; continue; }
+            const TtyChunk *ch = &grid->chunks[vis_id[vi]];
+            float s_min_y = 1e30f, s_max_y = -1e30f;
+            float bx[2] = {ch->min_x, ch->max_x};
+            float by[2] = {ch->min_y, ch->max_y};
+            float bz[2] = {ch->min_z, ch->max_z};
+            for (int ix = 0; ix < 2; ++ix) {
+                for (int iy = 0; iy < 2; ++iy) {
+                    for (int iz = 0; iz < 2; ++iz) {
+                        float cz = m20 * bx[ix] + m21 * by[iy] + m22 * bz[iz] + m23;
+                        float cy_v = m10 * bx[ix] + m11 * by[iy] + m12 * bz[iz] + m13;
+                        float sy_p = hh - cy_v * proj_y / cz;
+                        if (sy_p < s_min_y) s_min_y = sy_p;
+                        if (sy_p > s_max_y) s_max_y = sy_p;
+                    }
+                }
+            }
+            int y0 = (int)floorf(s_min_y) - 1; if (y0 < 0) y0 = 0;
+            int y1 = (int)ceilf(s_max_y) + 1;  if (y1 >= frame.height) y1 = frame.height - 1;
+            vis_y0[vi] = y0;
+            vis_y1[vi] = y1;
+            const unsigned end = ch->start + ch->count;
+            for (unsigned k = ch->start; k < end; ++k) {
+                TtyTriangle t = tris[tids[k]];
+                unsigned idxs[3] = {t.a, t.b, t.c};
+                for (int c = 0; c < 3; ++c) {
+                    unsigned idx = idxs[c];
+                    if (vstamp[idx] != stamp) {
+                        TtyVertex v = verts[idx];
+                        float vz = m20 * (float)v.x + m21 * (float)v.y + m22 * (float)v.z + m23;
+                        float vx = m00 * (float)v.x + m02 * (float)v.z + m03;
+                        float vy = m10 * (float)v.x + m11 * (float)v.y + m12 * (float)v.z + m13;
+                        float inv = 1.0f / vz;
+                        vcache[idx] = (TtyProjVert){hw + vx * proj_x * inv, hh - vy * proj_y * inv, inv};
+                        vstamp[idx] = stamp;
+                    }
+                }
+            }
+        }
+        MtRasterCtx rctx = {frame, mesh, grid, vis_id, vis_no_clip, vis_y0, vis_y1, n_vis};
+        tty_pool_run(mt_raster_band, &rctx);
+        /* Draw only the few near-plane-straddling chunks (no_clip == 0) sequentially. */
+        for (unsigned vi = 0; vi < n_vis; ++vi) {
+            if (vis_no_clip[vi]) continue;
+            const TtyChunk *ch = &grid->chunks[vis_id[vi]];
+            const unsigned end = ch->start + ch->count;
+            for (unsigned k = ch->start; k < end; ++k) {
+                unsigned fi = tids[k];
+                TtyTriangle t = tris[fi];
+                TtyVertex tri[3] = {verts[t.a], verts[t.b], verts[t.c]};
+                for (int j = 0; j < 3; ++j) {
+                    TtyVertex v = tri[j];
+                    double z = cy * v.z - sy * v.x;
+                    tri[j] = (TtyVertex){cy * v.x + sy * v.z + tx, cp * v.y - sp * z + ty,
+                                         sp * v.y + cp * z + tz};
+                }
+                TtyVertex clipped[4];
+                int n = clip_near(tri, clipped);
+                if (n < 3) continue;
+                ScreenVertex a = project(frame, clipped[0]);
+                ScreenVertex b = project(frame, clipped[1]);
+                for (int j = 2; j < n; ++j) {
+                    ScreenVertex c = project(frame, clipped[j]);
+                    raster(frame, a, b, c, t.glyph, NULL, fi);
+                    b = c;
+                }
+            }
+        }
+        return;
+    }
+#endif
+
     for (unsigned vi = 0; vi < n_vis; ++vi) {
         const TtyChunk *ch = &grid->chunks[vis_id[vi]];
         const int no_clip = vis_no_clip[vi];
@@ -453,24 +730,65 @@ static void draw_chunks(TtyFrame frame, TtyMesh mesh, const TtyChunkGrid *grid,
             const TtyVertex *restrict verts = mesh.vertices;
             const TtyTriangle *restrict tris = mesh.triangles;
             const unsigned *restrict tids = grid->tri_indices;
-            for (unsigned k = ch->start; k < end; ++k) {
-                unsigned fi = tids[k];
-                TtyTriangle t = tris[fi];
-                TtyVertex va = verts[t.a], vb = verts[t.b], vc = verts[t.c];
-                float az = m20 * (float)va.x + m21 * (float)va.y + m22 * (float)va.z + m23;
-                float bz = m20 * (float)vb.x + m21 * (float)vb.y + m22 * (float)vb.z + m23;
-                float cz = m20 * (float)vc.x + m21 * (float)vc.y + m22 * (float)vc.z + m23;
-                float ax = m00 * (float)va.x + m02 * (float)va.z + m03;
-                float bx = m00 * (float)vb.x + m02 * (float)vb.z + m03;
-                float cx = m00 * (float)vc.x + m02 * (float)vc.z + m03;
-                float ay = m10 * (float)va.x + m11 * (float)va.y + m12 * (float)va.z + m13;
-                float by = m10 * (float)vb.x + m11 * (float)vb.y + m12 * (float)vb.z + m13;
-                float cy_v = m10 * (float)vc.x + m11 * (float)vc.y + m12 * (float)vc.z + m13;
-                float ia = 1.0f / az, ib = 1.0f / bz, ic = 1.0f / cz;
-                ScreenVertexF sa = {hw + ax * proj_x * ia, hh - ay * proj_y * ia, ia};
-                ScreenVertexF sb = {hw + bx * proj_x * ib, hh - by * proj_y * ib, ib};
-                ScreenVertexF sc = {hw + cx * proj_x * ic, hh - cy_v * proj_y * ic, ic};
-                raster_depth_dda(frame.depth, frame.faces, frame.width, frame.height, sa, sb, sc, fi);
+            if (vcache) {
+                for (unsigned k = ch->start; k < end; ++k) {
+                    unsigned fi = tids[k];
+                    TtyTriangle t = tris[fi];
+                    unsigned ia_i = t.a, ib_i = t.b, ic_i = t.c;
+                    ScreenVertexF sa, sb, sc;
+                    if (vstamp[ia_i] != stamp) {
+                        TtyVertex va = verts[ia_i];
+                        float az = m20 * (float)va.x + m21 * (float)va.y + m22 * (float)va.z + m23;
+                        float ax = m00 * (float)va.x + m02 * (float)va.z + m03;
+                        float ay = m10 * (float)va.x + m11 * (float)va.y + m12 * (float)va.z + m13;
+                        float inv = 1.0f / az;
+                        vcache[ia_i] = (TtyProjVert){hw + ax * proj_x * inv, hh - ay * proj_y * inv, inv};
+                        vstamp[ia_i] = stamp;
+                    }
+                    if (vstamp[ib_i] != stamp) {
+                        TtyVertex vb = verts[ib_i];
+                        float bz = m20 * (float)vb.x + m21 * (float)vb.y + m22 * (float)vb.z + m23;
+                        float bx = m00 * (float)vb.x + m02 * (float)vb.z + m03;
+                        float by = m10 * (float)vb.x + m11 * (float)vb.y + m12 * (float)vb.z + m13;
+                        float inv = 1.0f / bz;
+                        vcache[ib_i] = (TtyProjVert){hw + bx * proj_x * inv, hh - by * proj_y * inv, inv};
+                        vstamp[ib_i] = stamp;
+                    }
+                    if (vstamp[ic_i] != stamp) {
+                        TtyVertex vc = verts[ic_i];
+                        float cz = m20 * (float)vc.x + m21 * (float)vc.y + m22 * (float)vc.z + m23;
+                        float cx = m00 * (float)vc.x + m02 * (float)vc.z + m03;
+                        float cy_v = m10 * (float)vc.x + m11 * (float)vc.y + m12 * (float)vc.z + m13;
+                        float inv = 1.0f / cz;
+                        vcache[ic_i] = (TtyProjVert){hw + cx * proj_x * inv, hh - cy_v * proj_y * inv, inv};
+                        vstamp[ic_i] = stamp;
+                    }
+                    TtyProjVert pa = vcache[ia_i], pb = vcache[ib_i], pc = vcache[ic_i];
+                    sa = (ScreenVertexF){pa.x, pa.y, pa.inv_z};
+                    sb = (ScreenVertexF){pb.x, pb.y, pb.inv_z};
+                    sc = (ScreenVertexF){pc.x, pc.y, pc.inv_z};
+                    raster_depth_dda(frame.depth, frame.faces, frame.width, frame.height, sa, sb, sc, fi);
+                }
+            } else {
+                for (unsigned k = ch->start; k < end; ++k) {
+                    unsigned fi = tids[k];
+                    TtyTriangle t = tris[fi];
+                    TtyVertex va = verts[t.a], vb = verts[t.b], vc = verts[t.c];
+                    float az = m20 * (float)va.x + m21 * (float)va.y + m22 * (float)va.z + m23;
+                    float bz = m20 * (float)vb.x + m21 * (float)vb.y + m22 * (float)vb.z + m23;
+                    float cz = m20 * (float)vc.x + m21 * (float)vc.y + m22 * (float)vc.z + m23;
+                    float ax = m00 * (float)va.x + m02 * (float)va.z + m03;
+                    float bx = m00 * (float)vb.x + m02 * (float)vb.z + m03;
+                    float cx = m00 * (float)vc.x + m02 * (float)vc.z + m03;
+                    float ay = m10 * (float)va.x + m11 * (float)va.y + m12 * (float)va.z + m13;
+                    float by = m10 * (float)vb.x + m11 * (float)vb.y + m12 * (float)vb.z + m13;
+                    float cy_v = m10 * (float)vc.x + m11 * (float)vc.y + m12 * (float)vc.z + m13;
+                    float ia = 1.0f / az, ib = 1.0f / bz, ic = 1.0f / cz;
+                    ScreenVertexF sa = {hw + ax * proj_x * ia, hh - ay * proj_y * ia, ia};
+                    ScreenVertexF sb = {hw + bx * proj_x * ib, hh - by * proj_y * ib, ib};
+                    ScreenVertexF sc = {hw + cx * proj_x * ic, hh - cy_v * proj_y * ic, ic};
+                    raster_depth_dda(frame.depth, frame.faces, frame.width, frame.height, sa, sb, sc, fi);
+                }
             }
             continue;
         }
@@ -1231,26 +1549,34 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
             t0.y - cam.sp * cam.distance,
             t0.z - cam.cy * cam.cp * cam.distance,
         };
-        unsigned last_face = ~0u;
-        for (int y = 0; y < sh2; ++y) {
-            size_t row = (size_t)y * (size_t)sw1;
-            for (int x = 0; x < sw1; ++x) {
-                size_t i = row + (size_t)x;
-                double d = sbuf.depth[i];
-                if (d == 0.0) continue;
-                unsigned face = sbuf.faces[i];
-                if (face != last_face) {
-                    last_face = face;
-                    TtyTriangle t = mesh.triangles[face];
-                    TtyVertex v0 = mesh.vertices[t.a];
-                    TtyVertex v1 = mesh.vertices[t.b];
-                    TtyVertex v2 = mesh.vertices[t.c];
-                    TtyVertex n = unit(cross(sub(v1, v0), sub(v2, v0)));
-                    if (dot(n, sub(eye, v0)) < 0) n = (TtyVertex){-n.x, -n.y, -n.z};
-                    s.normal = n;
-                    s.albedo = unpack565(t.color565);
+#if defined(TTY_PTHREADS) && !defined(__wasm__)
+        if (g_pool_threads > 1) {
+            MtShadeCtx sctx = {sub_frame, mesh, s, eye, sbuf.depth, sbuf.faces};
+            tty_pool_run(mt_shade_band, &sctx);
+        } else
+#endif
+        {
+            unsigned last_face = ~0u;
+            for (int y = 0; y < sh2; ++y) {
+                size_t row = (size_t)y * (size_t)sw1;
+                for (int x = 0; x < sw1; ++x) {
+                    size_t i = row + (size_t)x;
+                    double d = sbuf.depth[i];
+                    if (d == 0.0) continue;
+                    unsigned face = sbuf.faces[i];
+                    if (face != last_face) {
+                        last_face = face;
+                        TtyTriangle t = mesh.triangles[face];
+                        TtyVertex v0 = mesh.vertices[t.a];
+                        TtyVertex v1 = mesh.vertices[t.b];
+                        TtyVertex v2 = mesh.vertices[t.c];
+                        TtyVertex n = unit(cross(sub(v1, v0), sub(v2, v0)));
+                        if (dot(n, sub(eye, v0)) < 0) n = (TtyVertex){-n.x, -n.y, -n.z};
+                        s.normal = n;
+                        s.albedo = unpack565(t.color565);
+                    }
+                    (void)shade(sub_frame, &s, x, y, d, i);
                 }
-                (void)shade(sub_frame, &s, x, y, d, i);
             }
         }
 

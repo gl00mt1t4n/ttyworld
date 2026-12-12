@@ -105,26 +105,36 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
     double *shadow_d = malloc(128 * 128 * sizeof *shadow_d);
     TtyChunk *chunks = malloc(TTY_MAX_CHUNKS * sizeof *chunks);
     unsigned *chunk_tris = malloc((mesh.count ? mesh.count : 1) * sizeof *chunk_tris);
+    size_t max_vi = 1;
+    for (size_t i = 0; i < mesh.count; ++i) {
+        if (mesh.triangles[i].a >= max_vi) max_vi = (size_t)mesh.triangles[i].a + 1;
+        if (mesh.triangles[i].b >= max_vi) max_vi = (size_t)mesh.triangles[i].b + 1;
+        if (mesh.triangles[i].c >= max_vi) max_vi = (size_t)mesh.triangles[i].c + 1;
+    }
+    TtyProjVert *vcache = malloc(max_vi * sizeof *vcache);
+    unsigned *vstamp = calloc(max_vi, sizeof *vstamp);
     size_t out_cap = (size_t)MAX_CELLS * 64 + 4096;
     char *out_buf = malloc(out_cap);
 
     if (!glyphs || !depth || !fg || !bg || !sent_g || !sent_fg || !sent_bg ||
         !sub_d || !sub_f || !sub_c || !br || !bgc || !bb ||
-        !prev_g || !prev_d || !prev_fg || !prev_bg || !shadow_d || !chunks || !chunk_tris || !out_buf) {
+        !prev_g || !prev_d || !prev_fg || !prev_bg || !shadow_d || !chunks || !chunk_tris || !vcache || !vstamp || !out_buf) {
         fprintf(stderr, "ttyworld --live: out of memory\n");
         free(glyphs); free(depth); free(fg); free(bg);
         free(sent_g); free(sent_fg); free(sent_bg);
         free(sub_d); free(sub_f); free(sub_c);
         free(br); free(bgc); free(bb);
         free(prev_g); free(prev_d); free(prev_fg); free(prev_bg);
-        free(shadow_d); free(chunks); free(chunk_tris); free(out_buf);
+        free(shadow_d); free(chunks); free(chunk_tris); free(vcache); free(vstamp); free(out_buf);
         return 1;
     }
     TtyChunkGrid chunk_grid = {
         .chunks = chunks, .chunk_cap = TTY_MAX_CHUNKS, .chunk_count = 0,
         .tri_indices = chunk_tris, .tri_cap = mesh.count,
+        .vert_cache = vcache, .vert_stamp = vstamp, .vert_cap = max_vi,
     };
     tty_build_chunks(mesh, &chunk_grid);
+    tty_threads_init(0);
 
     struct termios orig_term;
     int is_tty = isatty(STDIN_FILENO);
@@ -142,8 +152,8 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
     fputs("\033[?1049h\033[?25l\033[?1002h\033[?1006h\033[>11u\033[2J", stdout);
     fflush(stdout);
 
-    double walk_speed = model_extent * 0.9;
-    if (walk_speed < 1.2) walk_speed = 1.2;
+    /* True Minecraft walking speed (4.3 m/s on metric worlds, scaled for smaller scenes). */
+    double walk_speed = (is_hd_obs >= 1) ? 4.3 : (is_hd_taj ? 2.4 : 2.0);
     TtyView view;
     if (is_hd_obs == 2) {
         view = (TtyView){.yaw = -1.57, .pitch = 0.06, .distance = 0.0, .target = {-8.5, 1.65, 0.0}};
@@ -156,7 +166,7 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
                          .target = {0.0, model_extent * 0.05, -model_extent * 1.45}};
     }
     double floor_y = view.target.y;
-    double vel_y = 0.0;
+    double vel_x = 0.0, vel_y = 0.0, vel_z = 0.0;
     int on_ground = 1, jumps_used = 0, flying = 0, prev_space = 0;
     int preset = 0;
     int style_mode = 0;
@@ -346,11 +356,11 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
         /* Jump -> Double Jump -> Triple Jump = Flight (identical to browser). */
         if (is_up && !prev_space && !flying) {
             if (on_ground) {
-                vel_y = 6.2;
+                vel_y = 7.2;
                 on_ground = 0;
                 jumps_used = 1;
             } else if (jumps_used == 1) {
-                vel_y = 5.8;
+                vel_y = 6.8;
                 jumps_used = 2;
             } else {
                 flying = 1;
@@ -361,7 +371,8 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
         prev_space = is_up;
 
         int any_input = is_w || is_s || is_a || is_d || is_up || is_dn ||
-                        is_yl || is_yr || is_pu || is_pd || mouse_down || !on_ground;
+                        is_yl || is_yr || is_pu || is_pd || mouse_down ||
+                        !on_ground || (vel_x * vel_x + vel_z * vel_z > 0.0004);
         if (any_input) active_until = now + 0.35;
 
         double look_spd = 1.6 * dt;
@@ -374,16 +385,27 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
         double strafe = (double)is_d - (double)is_a;
         double fly_vert = flying ? ((double)is_up - (double)is_dn) : 0.0;
         double mag = sqrt(fwd * fwd + strafe * strafe);
-        if (mag > 1.0) { fwd /= mag; strafe /= mag; }
+        double max_spd = flying ? (walk_speed * 1.45) : walk_speed;
         double sy = sin(view.yaw), cy = cos(view.yaw);
-        double step = walk_speed * dt;
-        double dx = (-sy * fwd + cy * strafe) * step;
-        double dz = (cy * fwd + sy * strafe) * step;
+        double wish_x = mag > 0.0 ? ((-sy * fwd + cy * strafe) / mag) * max_spd : 0.0;
+        double wish_z = mag > 0.0 ? ((cy * fwd + sy * strafe) / mag) * max_spd : 0.0;
+        double blend = (on_ground ? 18.0 : (flying ? 9.0 : 5.5)) * dt;
+        if (blend > 1.0) blend = 1.0;
+        vel_x += (wish_x - vel_x) * blend;
+        vel_z += (wish_z - vel_z) * blend;
+        if (mag == 0.0 && (vel_x * vel_x + vel_z * vel_z) < 0.0004) { vel_x = 0.0; vel_z = 0.0; }
+
+        double dx = vel_x * dt;
+        double dz = vel_z * dt;
         double dy = 0.0;
         if (flying) {
-            dy = fly_vert * step * 0.9;
+            double wish_y = fly_vert * max_spd * 0.85;
+            double vblend = 10.0 * dt;
+            if (vblend > 1.0) vblend = 1.0;
+            vel_y += (wish_y - vel_y) * vblend;
+            dy = vel_y * dt;
         } else {
-            vel_y -= 18.0 * dt;
+            vel_y -= 24.0 * dt;
             dy = vel_y * dt;
         }
         if (dx != 0.0 || dy != 0.0 || dz != 0.0) {
@@ -600,6 +622,7 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
     free(sub_d); free(sub_f); free(sub_c);
     free(br); free(bgc); free(bb);
     free(prev_g); free(prev_d); free(prev_fg); free(prev_bg);
-    free(shadow_d); free(chunks); free(chunk_tris); free(out_buf);
+    tty_threads_shutdown();
+    free(shadow_d); free(chunks); free(chunk_tris); free(vcache); free(vstamp); free(out_buf);
     return 0;
 }

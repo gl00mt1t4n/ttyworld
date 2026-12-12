@@ -57,7 +57,7 @@ syncSurface();
 
 async function openRenderer() {
   const start = probe && now();
-  const response = await fetch(new URL('ttyworld.wasm?v=8', import.meta.url));
+  const response = await fetch(new URL('ttyworld.wasm?v=9', import.meta.url));
   if (!response.ok) throw new Error(`Renderer HTTP ${response.status}`);
   const bytes = await response.arrayBuffer();
   const fetched = probe && now();
@@ -78,9 +78,15 @@ function loadMesh(wasm, bytes, builtIn) {
 let wasm, selected = 'taj_mahal_hd', request = 0, pending = 0;
 let camera, currentTime, pointer;
 let metricScene, ground;
-let floorY = 0, velY = 0, onGround = true, jumpsUsed = 0, flying = false;
-const GRAVITY = 18.0, JUMP_VEL_1 = 6.2, JUMP_VEL_2 = 5.8;
+let floorY = 0, velX = 0, velY = 0, velZ = 0, onGround = true, jumpsUsed = 0, flying = false;
+const GRAVITY = 24.0, JUMP_VEL_1 = 7.2, JUMP_VEL_2 = 6.8;
 const keys = new Set(), commands = new Set(['w','a','s','d',' ','Shift','ArrowLeft','ArrowRight','ArrowUp','ArrowDown']);
+
+function walkSpeedFor(name) {
+  if (name === 'sponza' || name === 'observatory_hd' || name === 'observatory') return 4.3;
+  if (name === 'taj_mahal_hd') return 2.4;
+  return 2.0;
+}
 
 function resetView() {
   if (metricScene) {
@@ -97,7 +103,9 @@ function resetView() {
     camera = {yaw: -.65, pitch: -.22, distance: 0, x: -2.0, y: .8, z: -2.6};
   }
   floorY = camera.y;
+  velX = 0;
   velY = 0;
+  velZ = 0;
   onGround = true;
   jumpsUsed = 0;
   flying = false;
@@ -109,7 +117,8 @@ function draw(time) {
   pending = 0;
   if (!camera) return;
   const start = probe?.record && now();
-  const physicsActive = keys.size > 0 || !onGround;
+  const movingHoriz = Math.hypot(velX, velZ) > 0.02;
+  const physicsActive = keys.size > 0 || !onGround || movingHoriz;
   if (physicsActive) {
     const seconds = currentTime === undefined ? 0 : Math.min(.05, (time-currentTime)/1000);
     const active = key => Number(keys.has(key));
@@ -118,7 +127,8 @@ function draw(time) {
     const fwd = active('w') - active('s');
     const side = active('d') - active('a');
     const flyVert = flying ? (active(' ') - active('Shift')) : 0;
-    const speed = 3.2;
+    const baseSpeed = walkSpeedFor(selected);
+    const maxSpeed = flying ? baseSpeed * 1.45 : baseSpeed;
     if (metricScene) {
       move(camera, fwd, side, seconds, ground, flyVert);
       if (!flying) {
@@ -137,13 +147,22 @@ function draw(time) {
         jumpsUsed = 0;
       }
     } else {
-      const mag = Math.hypot(fwd, side) || 1;
+      /* True Minecraft horizontal acceleration, air control, and crisp ground friction. */
+      const mag = Math.hypot(fwd, side);
       const s = Math.sin(camera.yaw), c = Math.cos(camera.yaw);
-      const dx = (fwd || side) ? (side * c - fwd * s) * speed * seconds / mag : 0;
-      const dz = (fwd || side) ? (fwd * c + side * s) * speed * seconds / mag : 0;
+      const wishX = mag > 0 ? ((side * c - fwd * s) / mag) * maxSpeed : 0;
+      const wishZ = mag > 0 ? ((fwd * c + side * s) / mag) * maxSpeed : 0;
+      const blend = Math.min(1, (onGround ? 18.0 : (flying ? 9.0 : 5.5)) * seconds);
+      velX += (wishX - velX) * blend;
+      velZ += (wishZ - velZ) * blend;
+      if (mag === 0 && Math.hypot(velX, velZ) < 0.02) { velX = 0; velZ = 0; }
+      const dx = velX * seconds;
+      const dz = velZ * seconds;
       let dy = 0;
       if (flying) {
-        dy = flyVert * speed * 0.9 * seconds;
+        const wishY = flyVert * maxSpeed * 0.85;
+        velY += (wishY - velY) * Math.min(1, 10.0 * seconds);
+        dy = velY * seconds;
       } else {
         velY -= GRAVITY * seconds;
         dy = velY * seconds;
@@ -286,7 +305,7 @@ function draw(time) {
         }
       }
     }
-    if (keys.size || !onGround) redraw();
+    if (keys.size || !onGround || Math.hypot(velX, velZ) > 0.02) redraw();
     return;
   }
 
@@ -313,7 +332,7 @@ function draw(time) {
     contourMs: contoured - rasterized, assignmentMs: now() - contoured,
     triangles: wasm.triangle_count(), samples: count, changed,
   });
-  if (keys.size || !onGround) redraw();
+  if (keys.size || !onGround || Math.hypot(velX, velZ) > 0.02) redraw();
 }
 
 function redraw() { if (!pending) pending = requestAnimationFrame(draw); }

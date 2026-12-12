@@ -161,17 +161,22 @@ int main(int argc, char **argv) {
         float *bb = malloc(cnt * sizeof *bb);
         double dmap[128 * 128];
         TtyChunk dchunks[TTY_MAX_CHUNKS];
+        size_t nv_cap = loaded ? (loaded->vertices_used ? loaded->vertices_used : 1) : 16;
         unsigned *dctris = malloc((mesh.count ? mesh.count : 1) * sizeof *dctris);
-        if (!dg || !dd || !dfg || !dbg || !sd || !sf || !sc || !br || !bgc || !bb || !dctris) {
+        TtyProjVert *dvcache = malloc(nv_cap * sizeof *dvcache);
+        unsigned *dvstamp = calloc(nv_cap, sizeof *dvstamp);
+        if (!dg || !dd || !dfg || !dbg || !sd || !sf || !sc || !br || !bgc || !bb || !dctris || !dvcache || !dvstamp) {
             free(dg); free(dd); free(dfg); free(dbg); free(sd); free(sf); free(sc);
-            free(br); free(bgc); free(bb); free(dctris); free(loaded);
+            free(br); free(bgc); free(bb); free(dctris); free(dvcache); free(dvstamp); free(loaded);
             return 1;
         }
         TtyChunkGrid dgrid = {
             .chunks = dchunks, .chunk_cap = TTY_MAX_CHUNKS, .chunk_count = 0,
             .tri_indices = dctris, .tri_cap = mesh.count,
+            .vert_cache = dvcache, .vert_stamp = dvstamp, .vert_cap = nv_cap,
         };
         tty_build_chunks(mesh, &dgrid);
+        tty_threads_init(0);
         TtyFrame df = {width, height, 0.5, dg, dd, NULL};
         TtyView dv = is_hd_obs
             ? (TtyView){.yaw = 0.0, .pitch = 0.04, .distance = 0.0, .target = {0.0, 1.65, -8.0}}
@@ -242,7 +247,8 @@ int main(int argc, char **argv) {
             frames_done++;
         }
         free(dg); free(dd); free(dfg); free(dbg); free(sd); free(sf); free(sc);
-        free(br); free(bgc); free(bb); free(dctris); free(loaded);
+        tty_threads_shutdown();
+        free(br); free(bgc); free(bb); free(dctris); free(dvcache); free(dvstamp); free(loaded);
         return fflush(stdout) == EOF;
     }
     if (live) {

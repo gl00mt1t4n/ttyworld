@@ -99,7 +99,7 @@ typedef struct {
     TtyRGB sky_horizon; /* Sky color at bottom/horizon (used when sky_gradient == 1). */
     int half_block;   /* 1: emit TTY_GLYPH_HALF_TOP/BOT ('▀'/'▄') on horizontal edges. */
     int present_mode; /* TtyPresentMode (default 0 = TTY_PRESENT_SHAPED). */
-    const struct TtyChunkGrid *chunks; /* Optional prebuilt 3D spatial chunk grid (PR-13). */
+    struct TtyChunkGrid *chunks; /* Optional prebuilt 3D spatial chunk grid (PR-13). */
 } TtyShapeOptions;
 
 /* Deterministic triplanar world-space hash with distance-based power-of-2 LOD. */
@@ -213,12 +213,20 @@ typedef struct {
     unsigned count; /* Number of triangles in this chunk. */
 } TtyChunk;
 
+typedef struct {
+    float x, y, inv_z;
+} TtyProjVert;
+
 typedef struct TtyChunkGrid {
-    TtyChunk *chunks;      /* Caller-owned array of chunk_cap entries. */
+    TtyChunk *chunks;       /* Caller-owned array of chunk_cap entries. */
     unsigned chunk_cap;
-    unsigned chunk_count;  /* Number of non-empty chunks packed into chunks[0..chunk_count-1]. */
-    unsigned *tri_indices; /* Caller-owned array of size >= mesh.count. */
+    unsigned chunk_count;   /* Number of non-empty chunks packed into chunks[0..chunk_count-1]. */
+    unsigned *tri_indices;  /* Caller-owned array of size >= mesh.count. */
     size_t tri_cap;
+    TtyProjVert *vert_cache;/* Optional caller-owned per-vertex screen projection cache. */
+    unsigned *vert_stamp;   /* Optional caller-owned per-vertex frame stamp (zero-init once). */
+    size_t vert_cap;
+    unsigned frame_stamp;
 } TtyChunkGrid;
 
 /* Partition mesh triangles into non-empty 3D spatial chunks with tight vertex-enclosing AABBs.
@@ -229,5 +237,11 @@ void tty_build_chunks(TtyMesh mesh, TtyChunkGrid *grid);
 TtyVertex tty_collide_move_chunks(TtyMesh mesh, const TtyChunkGrid *grid,
                                   TtyVertex pos, TtyVertex delta,
                                   double radius, double step_height);
+
+/* Optional persistent worker thread pool for native multi-threaded band rendering.
+   Call once at startup (num_threads <= 0 auto-detects up to 8 cores) and shutdown on exit.
+   No-op on WASM. Zero heap allocations during steady-state rendering. */
+void tty_threads_init(int num_threads);
+void tty_threads_shutdown(void);
 
 #endif

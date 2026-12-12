@@ -5,8 +5,11 @@ LDLIBS += -lm
 .PHONY: all test check web serve bench-browser smoke-browser clean
 all: ttyworld
 
-ttyworld: ttyworld.o demo.o bench.o mesh.o term_live.o
-	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
+ttyworld: ttyworld_mt.o demo.o bench.o mesh.o term_live.o
+	$(CC) $(LDFLAGS) $^ -pthread $(LDLIBS) -o $@
+
+ttyworld_mt.o: ttyworld.c ttyworld.h font_shapes.h ttyworld_codec.h ttyworld_styles.h
+	$(CC) $(CFLAGS) -DTTY_PTHREADS -pthread -c ttyworld.c -o $@
 
 ttyworld.o: font_shapes.h ttyworld_codec.h ttyworld_styles.h
 test_renderer.o: ttyworld_codec.h
