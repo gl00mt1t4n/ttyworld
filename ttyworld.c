@@ -858,6 +858,191 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
                        TtyLights lights, const TtySunPass *shadow,
                        TtySubBuffer sbuf, TtyRGB *fg_rgb, TtyRGB *bg_rgb,
                        const TtyShapeOptions *opts) {
+    const int pmode = opts ? opts->present_mode : TTY_PRESENT_SHAPED;
+    /* Fast 1x2 direct half-cell path for Hybrid 2x and 2x Pixels (4x fewer sub-samples!). */
+    if ((pmode == TTY_PRESENT_HYBRID_2X || pmode == TTY_PRESENT_PIXELS_2X) &&
+        !(opts && opts->use_neural) && sbuf.faces) {
+        const int sw1 = frame.width;
+        const int sh2 = frame.height * 2;
+        const size_t sub_count2 = (size_t)sw1 * (size_t)sh2;
+        memset(sbuf.depth, 0, sub_count2 * sizeof *sbuf.depth);
+        TtyFrame sub_frame = {
+            .width = sw1,
+            .height = sh2,
+            .cell_aspect = frame.cell_aspect * 2.0,
+            .glyphs = NULL,
+            .depth = sbuf.depth,
+            .faces = sbuf.faces,
+        };
+        Camera cam = camera_for(view);
+        draw(sub_frame, mesh, cam, NULL);
+        lights.sun = shadow ? shadow->sun : unit(lights.sun);
+        Shading s = {.camera = cam, .lights = lights, .shadow = shadow, .rgb = sbuf.rgb};
+        TtyVertex t0 = cam.target;
+        TtyVertex eye = {
+            t0.x + cam.sy * cam.cp * cam.distance,
+            t0.y - cam.sp * cam.distance,
+            t0.z - cam.cy * cam.cp * cam.distance,
+        };
+        unsigned last_face = ~0u;
+        for (int y = 0; y < sh2; ++y) {
+            size_t row = (size_t)y * (size_t)sw1;
+            for (int x = 0; x < sw1; ++x) {
+                size_t i = row + (size_t)x;
+                double d = sbuf.depth[i];
+                if (d == 0.0) continue;
+                unsigned face = sbuf.faces[i];
+                if (face != last_face) {
+                    last_face = face;
+                    TtyTriangle t = mesh.triangles[face];
+                    TtyVertex v0 = mesh.vertices[t.a];
+                    TtyVertex v1 = mesh.vertices[t.b];
+                    TtyVertex v2 = mesh.vertices[t.c];
+                    TtyVertex n = unit(cross(sub(v1, v0), sub(v2, v0)));
+                    if (dot(n, sub(eye, v0)) < 0) n = (TtyVertex){-n.x, -n.y, -n.z};
+                    s.normal = n;
+                }
+                (void)shade(sub_frame, &s, x, y, d, i);
+            }
+        }
+
+        const TtyRGB bg_col = opts ? opts->bg_color : (TtyRGB){0, 0, 0};
+        const int dual = (opts ? opts->dual_color : (bg_rgb != NULL)) && (bg_rgb != NULL);
+        const int use_sky = opts && opts->sky_gradient;
+        const float inv_h = frame.height > 1 ? 1.0f / (float)(frame.height - 1) : 0.0f;
+        const float style_str = (opts && opts->style_strength > 0.15f) ? clamp01(opts->style_strength) : 0.0f;
+        int dom_style = 0;
+        if (style_str > 0.15f) {
+            for (int k = 1; k < 4; ++k) {
+                if (opts->style_weights[k] > opts->style_weights[dom_style]) dom_style = k;
+            }
+        }
+        static const char *const style_ramps[4] = {
+            " .'`:-=+|<>/\\+#",
+            " `.',:;~-=+*oO#%@",
+            " .:;!|/\\=[]{}#$%@",
+            " .,:;~^*+oO#&%@",
+        };
+        static const int style_lens[4] = {15, 17, 17, 15};
+        static const char tonal_ramp[] = " .,':;-~=+*o#%@";
+        static const char *const mat_alphabets[6] = {
+            NULL, ":+=[]#H", "_-=~", "',;#*%@&", "'.+*\\/", "`.':",
+        };
+        static const int mat_lengths[6] = {0, 7, 4, 8, 6, 4};
+        static const TtyRGB mat_tints[6] = {
+            {255, 255, 255}, {225, 218, 206}, {90, 175, 215},
+            {115, 190, 105}, {185, 230, 255}, {205, 220, 240},
+        };
+        const int water_step = (int)floor((double)(opts->time_phase * 2.5f));
+        const int do_anchor = opts && opts->world_anchor && pmode == TTY_PRESENT_HYBRID_2X;
+
+        for (int cy = 0; cy < frame.height; ++cy) {
+            const float ty = (float)cy * inv_h;
+            const float sky_t = ty * ty * (3.0f - 2.0f * ty);
+            const TtyRGB row_bg = use_sky ? lerp_rgb(opts->sky_top, opts->sky_horizon, sky_t) : bg_col;
+            const size_t r_top = (size_t)(cy * 2) * (size_t)sw1;
+            const size_t r_bot = (size_t)(cy * 2 + 1) * (size_t)sw1;
+            const size_t out_row = (size_t)cy * (size_t)frame.width;
+
+            for (int cx = 0; cx < frame.width; ++cx) {
+                const size_t idx = out_row + (size_t)cx;
+                const size_t it = r_top + (size_t)cx;
+                const size_t ib = r_bot + (size_t)cx;
+                const double td = sbuf.depth[it];
+                const double bd = sbuf.depth[ib];
+                const double dmax = td > bd ? td : bd;
+                if (frame.depth) frame.depth[idx] = dmax;
+
+                if (dmax <= 0.0) {
+                    if (frame.glyphs) frame.glyphs[idx] = ' ';
+                    if (fg_rgb) fg_rgb[idx] = row_bg;
+                    if (bg_rgb) bg_rgb[idx] = row_bg;
+                    continue;
+                }
+
+                TtyRGB ct = td > 0.0 ? sbuf.rgb[it] : row_bg;
+                TtyRGB cb = bd > 0.0 ? sbuf.rgb[ib] : row_bg;
+                unsigned ft = td > 0.0 ? sbuf.faces[it] : ~0u;
+                unsigned fb = bd > 0.0 ? sbuf.faces[ib] : ~0u;
+
+                /* Apply subtle material color tint to top & bottom halves. */
+                if (ft < mesh.count && mesh.triangles[ft].material > TTY_MAT_DEFAULT &&
+                    mesh.triangles[ft].material <= TTY_MAT_ATMO) {
+                    TtyRGB tint = mat_tints[mesh.triangles[ft].material];
+                    ct = (TtyRGB){
+                        (unsigned char)((ct.r * 3u + (ct.r * tint.r) / 255u) >> 2),
+                        (unsigned char)((ct.g * 3u + (ct.g * tint.g) / 255u) >> 2),
+                        (unsigned char)((ct.b * 3u + (ct.b * tint.b) / 255u) >> 2),
+                    };
+                }
+                if (fb < mesh.count && mesh.triangles[fb].material > TTY_MAT_DEFAULT &&
+                    mesh.triangles[fb].material <= TTY_MAT_ATMO) {
+                    TtyRGB tint = mat_tints[mesh.triangles[fb].material];
+                    cb = (TtyRGB){
+                        (unsigned char)((cb.r * 3u + (cb.r * tint.r) / 255u) >> 2),
+                        (unsigned char)((cb.g * 3u + (cb.g * tint.g) / 255u) >> 2),
+                        (unsigned char)((cb.b * 3u + (cb.b * tint.b) / 255u) >> 2),
+                    };
+                }
+
+                if (pmode == TTY_PRESENT_PIXELS_2X) {
+                    if (frame.glyphs) frame.glyphs[idx] = TTY_GLYPH_HALF_TOP;
+                    if (fg_rgb) fg_rgb[idx] = ct;
+                    if (bg_rgb) bg_rgb[idx] = cb;
+                    continue;
+                }
+
+                /* Hybrid 2x: 2x half-block on silhouettes & vertical splits; calm tonal ASCII inside. */
+                int v_split = (td <= 0.0 || bd <= 0.0) || (fabs(td - bd) > 0.045 * dmax);
+                int dr_i = (int)ct.r - (int)cb.r; if (dr_i < 0) dr_i = -dr_i;
+                int dg_i = (int)ct.g - (int)cb.g; if (dg_i < 0) dg_i = -dg_i;
+                int db_i = (int)ct.b - (int)cb.b; if (db_i < 0) db_i = -db_i;
+                int cdiff = dr_i + dg_i + db_i;
+                if (v_split || cdiff > 40) {
+                    if (frame.glyphs) frame.glyphs[idx] = TTY_GLYPH_HALF_TOP;
+                    if (fg_rgb) fg_rgb[idx] = ct;
+                    if (bg_rgb) bg_rgb[idx] = cb;
+                    continue;
+                }
+
+                float mr = ((float)ct.r + (float)cb.r) * (0.5f / 255.0f);
+                float mg = ((float)ct.g + (float)cb.g) * (0.5f / 255.0f);
+                float mb = ((float)ct.b + (float)cb.b) * (0.5f / 255.0f);
+                float ml = 0.299f * mr + 0.587f * mg + 0.114f * mb;
+                char g_out;
+                float bg_scale = 0.85f;
+                unsigned mat = (ft < mesh.count) ? mesh.triangles[ft].material : TTY_MAT_DEFAULT;
+
+                if (do_anchor && mat > TTY_MAT_STONE && mat <= TTY_MAT_ATMO) {
+                    const char *alpha = mat_alphabets[mat];
+                    int len = mat_lengths[mat];
+                    unsigned h = (unsigned)cx * 374761393u + (unsigned)cy * 668265263u;
+                    h = (h ^ (h >> 13)) * 1274126177u;
+                    int gi = (mat == TTY_MAT_WATER)
+                        ? (int)((h + (unsigned)water_step) % (unsigned)len)
+                        : (int)(clamp01(ml) * (float)(len - 1) + 0.5f);
+                    if (gi < 0) gi = 0;
+                    if (gi >= len) gi = len - 1;
+                    g_out = alpha[gi];
+                } else if (style_str > 0.15f) {
+                    int len = style_lens[dom_style];
+                    int ri = 1 + (int)(clamp01(ml) * (float)(len - 2) + 0.5f);
+                    if (ri < 1) ri = 1;
+                    if (ri >= len) ri = len - 1;
+                    g_out = style_ramps[dom_style][ri];
+                    bg_scale = 0.85f - 0.30f * style_str;
+                } else {
+                    int ri = 1 + (int)(clamp01(ml) * (float)(sizeof(tonal_ramp) - 3) + 0.5f);
+                    g_out = tonal_ramp[ri];
+                }
+                if (frame.glyphs) frame.glyphs[idx] = g_out;
+                if (fg_rgb) fg_rgb[idx] = to_rgb(mr * 1.07f, mg * 1.07f, mb * 1.07f);
+                if (bg_rgb) bg_rgb[idx] = dual ? to_rgb(mr * bg_scale, mg * bg_scale, mb * bg_scale) : row_bg;
+            }
+        }
+        return;
+    }
+
     const int sw = frame.width * TTY_SUB_X;
     const int sh = frame.height * TTY_SUB_Y;
     const size_t sub_count = (size_t)sw * (size_t)sh;

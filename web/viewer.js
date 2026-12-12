@@ -22,7 +22,7 @@ const file = document.querySelector('#file');
 const status = document.querySelector('#status');
 const keysHelp = document.querySelector('#keys');
 const lineHeight = 16;
-let shapedCellPx = Number(densitySelect?.value) || 14;
+let shapedCellPx = Number(densitySelect?.value) || 10;
 let timePreset = Number(presetSelect?.value) || 0;
 let atmoEnabled = atmoCheck ? atmoCheck.checked : true;
 let anchorEnabled = anchorCheck ? anchorCheck.checked : true;
@@ -185,9 +185,15 @@ function draw(time) {
         const style = `rgb(${fr},${fgc},${fb})`;
         if (style !== lastStyle) { ctx.fillStyle = style; lastStyle = style; }
         if (g0 === 1 || g0 === 2) {
-          /* Pixel-exact upper/lower half-block edge */
-          ctx.fillRect(ox + c * cellW, g0 === 1 ? topY : topY + halfH, cellW + 0.5, halfH + 0.5);
-          c++;
+          /* Horizontal run-batched pixel-exact half-block edge */
+          let end = c + 1;
+          while (end < cols && glyphs[rowOff + end] === g0) {
+            const k = (rowOff + end) * 3;
+            if (fg[k] !== fr || fg[k + 1] !== fgc || fg[k + 2] !== fb) break;
+            end++;
+          }
+          ctx.fillRect(ox + c * cellW, g0 === 1 ? topY : topY + halfH, (end - c) * cellW + 0.5, halfH + 0.5);
+          c = end;
           continue;
         }
         let run = String.fromCharCode(g0);
@@ -293,7 +299,7 @@ try {
     redraw();
   });
   densitySelect?.addEventListener('change', () => {
-    shapedCellPx = Number(densitySelect.value) || 14;
+    shapedCellPx = Number(densitySelect.value) || 10;
     redraw();
   });
   presetSelect?.addEventListener('change', () => {
