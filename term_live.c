@@ -1,6 +1,8 @@
 #define _POSIX_C_SOURCE 200809L
 #include "ttyworld.h"
 
+int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int is_hd_taj, int is_hd_obs);
+
 #include <errno.h>
 #include <math.h>
 #include <poll.h>
@@ -79,8 +81,8 @@ static inline char *put_u16(char *p, int v) {
     return p;
 }
 
-int run_terminal_live(TtyMesh mesh, const char *label, double model_extent) {
-    enum { MAX_W = 240, MAX_H = 120, MAX_CELLS = MAX_W * MAX_H };
+int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int is_hd_taj, int is_hd_obs) {
+    enum { MAX_W = 320, MAX_H = 140, MAX_CELLS = MAX_W * MAX_H };
     enum { MAX_SUB = MAX_CELLS * TTY_SUB_X * TTY_SUB_Y };
 
     char *glyphs = malloc(MAX_CELLS);
@@ -133,22 +135,24 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent) {
     fputs("\033[?1049h\033[?25l\033[?1002h\033[?1006h\033[>11u\033[2J", stdout);
     fflush(stdout);
 
-    int walk_mode = 1;
-    double walk_speed = model_extent * 1.1;
+    int walk_mode = is_hd_obs ? 1 : (is_hd_taj ? 0 : 1);
+    double walk_speed = model_extent * 0.9;
     if (walk_speed < 1.2) walk_speed = 1.2;
-    TtyView view = {
-        .yaw = 0.0,
-        .pitch = 0.06,
-        .distance = 0.0,
-        .target = {0.0, model_extent * 0.05, -model_extent * 1.45},
-    };
+    TtyView view;
+    if (is_hd_obs) {
+        view = (TtyView){.yaw = 0.0, .pitch = 0.04, .distance = 0.0, .target = {0.0, 1.65, -8.0}};
+    } else if (is_hd_taj) {
+        view = (TtyView){.yaw = -0.28, .pitch = -0.08, .distance = 4.1, .target = {0.0, 0.15, -0.4}};
+    } else {
+        view = (TtyView){.yaw = 0.0, .pitch = 0.06, .distance = 0.0,
+                         .target = {0.0, model_extent * 0.05, -model_extent * 1.45}};
+    }
     int preset = 0;
     int style_mode = 0;
     int use_neural = 0;
     int taa_on = 1;
     int atmo_on = 1;
-    int half_block = 0;
-    int present_mode = TTY_PRESENT_PIXELS_2X; /* 2x Pixels default in terminal */
+    int present_mode = TTY_PRESENT_HYBRID_2X; /* Exact parity with browser default */
     int auto_orbit = 0;
     int shadow_dirty = 1;
     int sent_w = 0, sent_h = 0;
@@ -276,11 +280,10 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent) {
                                 else if (ch == 'x') style_mode = (style_mode + 1) % 5;
                                 else if (ch == 'n') use_neural = !use_neural;
                                 else if (ch == 't') { taa_on = !taa_on; hist.prev_width = 0; }
-                                else if (ch == 'b') half_block = !half_block;
                                 else if (ch == 'm') {
-                                    present_mode = present_mode == TTY_PRESENT_PIXELS_2X ? TTY_PRESENT_HYBRID_2X
-                                                 : present_mode == TTY_PRESENT_HYBRID_2X ? TTY_PRESENT_PURE_ASCII
-                                                 : TTY_PRESENT_PIXELS_2X;
+                                    present_mode = present_mode == TTY_PRESENT_HYBRID_2X ? TTY_PRESENT_PURE_ASCII
+                                                 : present_mode == TTY_PRESENT_PURE_ASCII ? TTY_PRESENT_PIXELS_2X
+                                                 : TTY_PRESENT_HYBRID_2X;
                                     hist.prev_width = 0;
                                     sent_w = 0;
                                 } else if (ch == 'g') atmo_on = !atmo_on;
@@ -324,12 +327,10 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent) {
                 else if (c == 'x' || c == 'X') style_mode = (style_mode + 1) % 5;
                 else if (c == 'n' || c == 'N') use_neural = !use_neural;
                 else if (c == 't' || c == 'T') { taa_on = !taa_on; hist.prev_width = 0; }
-                else if (c == 'b' || c == 'B') half_block = !half_block;
                 else if (c == 'm' || c == 'M') {
-                    /* Cycle: Pixels2x -> Hybrid2x -> PureASCII */
-                    present_mode = present_mode == TTY_PRESENT_PIXELS_2X ? TTY_PRESENT_HYBRID_2X
-                                 : present_mode == TTY_PRESENT_HYBRID_2X ? TTY_PRESENT_PURE_ASCII
-                                 : TTY_PRESENT_PIXELS_2X;
+                    present_mode = present_mode == TTY_PRESENT_HYBRID_2X ? TTY_PRESENT_PURE_ASCII
+                                 : present_mode == TTY_PRESENT_PURE_ASCII ? TTY_PRESENT_PIXELS_2X
+                                 : TTY_PRESENT_HYBRID_2X;
                     hist.prev_width = 0;
                     sent_w = 0;
                 }
@@ -380,10 +381,16 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent) {
         if (view.pitch > 1.35) view.pitch = 1.35;
 
         int cols = 100, rows = 36;
+        double cell_aspect = 0.5;
         struct winsize ws;
         if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 8 && ws.ws_row > 4) {
             cols = ws.ws_col;
             rows = ws.ws_row - 1;
+            if (ws.ws_xpixel > 0 && ws.ws_ypixel > 0) {
+                double cw = (double)ws.ws_xpixel / (double)ws.ws_col;
+                double ch = (double)ws.ws_ypixel / (double)ws.ws_row;
+                if (cw > 0.0 && ch > 0.0) cell_aspect = cw / ch;
+            }
         }
         if (cols > MAX_W) cols = MAX_W;
         if (rows > MAX_H) rows = MAX_H;
@@ -408,7 +415,7 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent) {
                        : preset == 1 ? (TtyRGB){142, 76, 48}
                                      : (TtyRGB){62, 92, 128};
 
-        TtyFrame frame = {cols, rows, 0.5, glyphs, depth, NULL};
+        TtyFrame frame = {cols, rows, cell_aspect, glyphs, depth, NULL};
         TtySubBuffer sbuf = {sub_d, sub_f, sub_c};
         TtyShapeOptions sopts = {
             .dual_color = 1, .crease_boost = 1, .bg_color = {0, 0, 0},
@@ -416,7 +423,6 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent) {
             .use_neural = use_neural,
             .style_strength = style_mode > 0 ? 0.85f : 0.0f,
             .sky_gradient = atmo_on, .sky_top = sky_top, .sky_horizon = sky_hor,
-            .half_block = half_block,
             .present_mode = present_mode,
         };
         if (style_mode > 0) tty_style_weights_from_slider((float)(style_mode - 1), sopts.style_weights);
@@ -465,12 +471,8 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent) {
             size_t row = (size_t)y * (size_t)cols;
             for (int x = 0; x < cols; ++x) {
                 size_t idx = row + (size_t)x;
-                TtyRGB f0 = {(unsigned char)(fg[idx].r & 0xF8u),
-                             (unsigned char)(fg[idx].g & 0xF8u),
-                             (unsigned char)(fg[idx].b & 0xF8u)};
-                TtyRGB b0 = {(unsigned char)(bg[idx].r & 0xF8u),
-                             (unsigned char)(bg[idx].g & 0xF8u),
-                             (unsigned char)(bg[idx].b & 0xF8u)};
+                TtyRGB f0 = fg[idx];
+                TtyRGB b0 = bg[idx];
                 char g = glyphs[idx];
                 if (!full_redraw && sent_g[idx] == g &&
                     sent_fg[idx].r == f0.r && sent_fg[idx].g == f0.g && sent_fg[idx].b == f0.b &&

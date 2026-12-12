@@ -225,6 +225,23 @@ static inline float abs_f(float x) {
     return x < 0.0f ? -x : x;
 }
 
+static const char *const k_style_ramps[4] = {
+    " .'`:-=+|<>/\\+#",
+    " `.',:;~-=+*oO#%@",
+    " .:;!|/\\=[]{}#$%@",
+    " .,:;~^*+oO#&%@",
+};
+static const int k_style_lens[4] = {15, 17, 17, 15};
+static const char k_tonal_ramp[] = " .,':;-~=+*o#%@";
+static const char *const k_mat_alphabets[6] = {
+    NULL, ":+=[]#H", "_-=~", "',;#*%@&", "'.+*\\/", "`.':",
+};
+static const int k_mat_lengths[6] = {0, 7, 4, 8, 6, 4};
+static const TtyRGB k_mat_tints[6] = {
+    {255, 255, 255}, {225, 218, 206}, {90, 175, 215},
+    {115, 190, 105}, {185, 230, 255}, {205, 220, 240},
+};
+
 static inline TtyRGB to_rgb(float r, float g, float b) {
     return (TtyRGB){
         (unsigned char)(clamp01(r) * 255.0f + 0.5f),
@@ -465,27 +482,19 @@ void tty_solve_shapes(TtyFrame frame, TtySubBuffer sub,
                 char g_out;
                 float bg_scale = 0.85f;
                 if (style_str > 0.15f) {
-                    static const char *const style_ramps[4] = {
-                        " .'`:-=+|<>/\\+#",
-                        " `.',:;~-=+*oO#%@",
-                        " .:;!|/\\=[]{}#$%@",
-                        " .,:;~^*+oO#&%@",
-                    };
-                    static const int style_lens[4] = {15, 17, 17, 15};
                     int dom = 0;
                     for (int s = 1; s < 4; ++s) {
                         if (opts->style_weights[s] > opts->style_weights[dom]) dom = s;
                     }
-                    int len = style_lens[dom];
+                    int len = k_style_lens[dom];
                     int ri = 1 + (int)(clamp01(ml) * (float)(len - 2) + 0.5f);
                     if (ri < 1) ri = 1;
                     if (ri >= len) ri = len - 1;
-                    g_out = style_ramps[dom][ri];
+                    g_out = k_style_ramps[dom][ri];
                     bg_scale = 0.85f - 0.30f * style_str;
                 } else {
-                    static const char tonal_ramp[] = " .,':;-~=+*o#%@";
-                    int ri = 1 + (int)(clamp01(ml) * (float)(sizeof(tonal_ramp) - 3) + 0.5f);
-                    g_out = tonal_ramp[ri];
+                    int ri = 1 + (int)(clamp01(ml) * (float)(sizeof(k_tonal_ramp) - 3) + 0.5f);
+                    g_out = k_tonal_ramp[ri];
                 }
                 if (frame.glyphs) frame.glyphs[idx] = g_out;
                 if (fg_rgb) fg_rgb[idx] = to_rgb(mr * 1.07f, mg * 1.07f, mb * 1.07f);
@@ -554,23 +563,16 @@ void tty_solve_shapes(TtyFrame frame, TtySubBuffer sub,
                 float bg_scale = 0.58f; /* crisp ink contrast so ASCII pops */
                 if (style_str > 0.15f) {
                     /* Pick dominant style's curated full-frame interior ramp. */
-                    static const char *const style_ramps[4] = {
-                        " .'`:-=+|<>/\\+#",    /* 0: Blueprint */
-                        " `.',:;~-=+*oO#%@",   /* 1: Painterly */
-                        " .:;!|/\\=[]{}#$%@",  /* 2: Cyberpunk */
-                        " .,:;~^*+oO#&%@",     /* 3: Roguelike */
-                    };
-                    static const int style_lens[4] = {15, 17, 17, 15};
                     static const float style_bg[4] = {0.38f, 0.72f, 0.42f, 0.35f};
                     int dom = 0;
                     for (int s = 1; s < 4; ++s) {
                         if (opts->style_weights[s] > opts->style_weights[dom]) dom = s;
                     }
-                    int len = style_lens[dom];
+                    int len = k_style_lens[dom];
                     int ri = 1 + (int)(clamp01(ml) * (float)(len - 2) + 0.5f);
                     if (ri < 1) ri = 1;
                     if (ri >= len) ri = len - 1;
-                    g_out = style_ramps[dom][ri];
+                    g_out = k_style_ramps[dom][ri];
                     bg_scale = 0.58f * (1.0f - style_str) + style_bg[dom] * style_str;
                 } else {
                     int ri = (int)(clamp01(ml) * 63.0f + 0.5f);
@@ -917,22 +919,6 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
                 if (opts->style_weights[k] > opts->style_weights[dom_style]) dom_style = k;
             }
         }
-        static const char *const style_ramps[4] = {
-            " .'`:-=+|<>/\\+#",
-            " `.',:;~-=+*oO#%@",
-            " .:;!|/\\=[]{}#$%@",
-            " .,:;~^*+oO#&%@",
-        };
-        static const int style_lens[4] = {15, 17, 17, 15};
-        static const char tonal_ramp[] = " .,':;-~=+*o#%@";
-        static const char *const mat_alphabets[6] = {
-            NULL, ":+=[]#H", "_-=~", "',;#*%@&", "'.+*\\/", "`.':",
-        };
-        static const int mat_lengths[6] = {0, 7, 4, 8, 6, 4};
-        static const TtyRGB mat_tints[6] = {
-            {255, 255, 255}, {225, 218, 206}, {90, 175, 215},
-            {115, 190, 105}, {185, 230, 255}, {205, 220, 240},
-        };
         const int water_step = (int)floor((double)(opts->time_phase * 2.5f));
         const int do_anchor = opts && opts->world_anchor && pmode == TTY_PRESENT_HYBRID_2X;
 
@@ -968,7 +954,7 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
                 /* Apply subtle material color tint to top & bottom halves. */
                 if (ft < mesh.count && mesh.triangles[ft].material > TTY_MAT_DEFAULT &&
                     mesh.triangles[ft].material <= TTY_MAT_ATMO) {
-                    TtyRGB tint = mat_tints[mesh.triangles[ft].material];
+                    TtyRGB tint = k_mat_tints[mesh.triangles[ft].material];
                     ct = (TtyRGB){
                         (unsigned char)((ct.r * 3u + (ct.r * tint.r) / 255u) >> 2),
                         (unsigned char)((ct.g * 3u + (ct.g * tint.g) / 255u) >> 2),
@@ -977,7 +963,7 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
                 }
                 if (fb < mesh.count && mesh.triangles[fb].material > TTY_MAT_DEFAULT &&
                     mesh.triangles[fb].material <= TTY_MAT_ATMO) {
-                    TtyRGB tint = mat_tints[mesh.triangles[fb].material];
+                    TtyRGB tint = k_mat_tints[mesh.triangles[fb].material];
                     cb = (TtyRGB){
                         (unsigned char)((cb.r * 3u + (cb.r * tint.r) / 255u) >> 2),
                         (unsigned char)((cb.g * 3u + (cb.g * tint.g) / 255u) >> 2),
@@ -1014,8 +1000,8 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
                 unsigned mat = (ft < mesh.count) ? mesh.triangles[ft].material : TTY_MAT_DEFAULT;
 
                 if (do_anchor && mat > TTY_MAT_STONE && mat <= TTY_MAT_ATMO) {
-                    const char *alpha = mat_alphabets[mat];
-                    int len = mat_lengths[mat];
+                    const char *alpha = k_mat_alphabets[mat];
+                    int len = k_mat_lengths[mat];
                     unsigned h = (unsigned)cx * 374761393u + (unsigned)cy * 668265263u;
                     h = (h ^ (h >> 13)) * 1274126177u;
                     int gi = (mat == TTY_MAT_WATER)
@@ -1025,15 +1011,15 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
                     if (gi >= len) gi = len - 1;
                     g_out = alpha[gi];
                 } else if (style_str > 0.15f) {
-                    int len = style_lens[dom_style];
+                    int len = k_style_lens[dom_style];
                     int ri = 1 + (int)(clamp01(ml) * (float)(len - 2) + 0.5f);
                     if (ri < 1) ri = 1;
                     if (ri >= len) ri = len - 1;
-                    g_out = style_ramps[dom_style][ri];
+                    g_out = k_style_ramps[dom_style][ri];
                     bg_scale = 0.85f - 0.30f * style_str;
                 } else {
-                    int ri = 1 + (int)(clamp01(ml) * (float)(sizeof(tonal_ramp) - 3) + 0.5f);
-                    g_out = tonal_ramp[ri];
+                    int ri = 1 + (int)(clamp01(ml) * (float)(sizeof(k_tonal_ramp) - 3) + 0.5f);
+                    g_out = k_tonal_ramp[ri];
                 }
                 if (frame.glyphs) frame.glyphs[idx] = g_out;
                 if (fg_rgb) fg_rgb[idx] = to_rgb(mr * 1.07f, mg * 1.07f, mb * 1.07f);
@@ -1106,23 +1092,6 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
             t0.x + cam.sy * cam.cp * cam.distance,
             t0.y - cam.sp * cam.distance,
             t0.z - cam.cy * cam.cp * cam.distance,
-        };
-        static const char *const mat_alphabets[6] = {
-            NULL,
-            ":+=[]#H",   /* TTY_MAT_STONE */
-            "_-=~",      /* TTY_MAT_WATER */
-            "',;#*%@&",  /* TTY_MAT_FOLIAGE */
-            "'.+*\\/",   /* TTY_MAT_GLASS */
-            "`.':",      /* TTY_MAT_ATMO */
-        };
-        static const int mat_lengths[6] = {0, 7, 4, 8, 6, 4};
-        static const TtyRGB mat_tints[6] = {
-            {255, 255, 255},
-            {225, 218, 206}, /* warm stone */
-            {90, 175, 215},  /* water blue-teal */
-            {115, 190, 105}, /* foliage green */
-            {185, 230, 255}, /* specular glass */
-            {205, 220, 240}, /* atmosphere */
         };
         const int water_step = (int)floor((double)(opts->time_phase * 2.5f));
         unsigned last_face = ~0u;
@@ -1214,8 +1183,8 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
                             if (gi >= rlen) gi = rlen - 1;
                             frame.glyphs[idx] = ramp[gi];
                         } else {
-                            const char *alpha = mat_alphabets[mat];
-                            int len = mat_lengths[mat];
+                            const char *alpha = k_mat_alphabets[mat];
+                            int len = k_mat_lengths[mat];
                             int gi;
                             double dist = 1.0 / d;
                             if (mat == TTY_MAT_WATER) {
@@ -1233,7 +1202,7 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
                         }
                     }
                     if (fg_rgb) {
-                        TtyRGB tint = mat_tints[mat];
+                        TtyRGB tint = k_mat_tints[mat];
                         TtyRGB c = fg_rgb[idx];
                         if (pmode_r == TTY_PRESENT_PURE_ASCII) {
                             /* Stronger vibrant material color tint in Pure ASCII mode. */
@@ -1260,7 +1229,7 @@ void tty_render_shaped(TtyFrame frame, TtyMesh mesh, TtyView view,
                         }
                     }
                     if (bg_rgb && opts->dual_color && pmode_r != TTY_PRESENT_PURE_ASCII) {
-                        TtyRGB tint = mat_tints[mat];
+                        TtyRGB tint = k_mat_tints[mat];
                         TtyRGB c = bg_rgb[idx];
                         bg_rgb[idx] = (TtyRGB){
                             (unsigned char)((c.r * 3u + (c.r * tint.r) / 255u) >> 2),

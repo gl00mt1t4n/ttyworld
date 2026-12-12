@@ -1,6 +1,7 @@
 #include "ttyworld.h"
 #include "mesh.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,9 +25,9 @@ static const TtyTriangle wedge_faces[] = {
 
 void benchmark(TtyMesh mesh, int clear_only, const TtyLights *lights);
 void benchmark_shaped(TtyMesh mesh, const TtyLights *lights, int dual_color);
-int run_terminal_live(TtyMesh mesh, const char *label, double model_extent);
+int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int is_hd_taj, int is_hd_obs);
 
-static ObjMesh *load_obj(const char *path) {
+static ObjMesh *load_obj(const char *path, int center) {
     FILE *file = fopen(path, "rb");
     if (!file) { perror(path); return NULL; }
     char *text = malloc(OBJ_BYTES + 1);
@@ -47,7 +48,7 @@ static ObjMesh *load_obj(const char *path) {
     else {
         fclose(file);
         free(text);
-        obj_center(mesh);
+        if (center) obj_center(mesh);
         return mesh;
     }
     fclose(file);
@@ -102,7 +103,10 @@ int main(int argc, char **argv) {
         } else goto usage;
     }
     lit |= color | shaped;
-    ObjMesh *loaded = path ? load_obj(path) : NULL;
+    int is_hd_taj = path && strstr(path, "taj_mahal_hd") != NULL;
+    int is_hd_obs = path && strstr(path, "observatory_hd") != NULL;
+    int keep_world = live && (is_hd_taj || is_hd_obs || (path && strstr(path, "observatory") != NULL));
+    ObjMesh *loaded = path ? load_obj(path, !keep_world) : NULL;
     if (path && !loaded) return 1;
     if (loaded) mesh = (TtyMesh){loaded->vertices, loaded->triangles, loaded->triangles_used};
     TtyVertex vertices[12];
@@ -120,7 +124,18 @@ int main(int argc, char **argv) {
         mesh = (TtyMesh){vertices, faces, mesh.count + 2};
     }
     if (live) {
-        int rc = run_terminal_live(mesh, path ? path : "scene", loaded ? 1.5 : 3.0);
+        double ext = 3.0;
+        if (loaded) {
+            ext = 1.5;
+            for (size_t i = 0; i < loaded->vertices_used; ++i) {
+                TtyVertex v = loaded->vertices[i];
+                double r = fabs(v.x);
+                if (fabs(v.y) > r) r = fabs(v.y);
+                if (fabs(v.z) > r) r = fabs(v.z);
+                if (r > ext) ext = r;
+            }
+        }
+        int rc = run_terminal_live(mesh, path ? path : "scene", ext, is_hd_taj, is_hd_obs);
         free(loaded);
         return rc;
     }

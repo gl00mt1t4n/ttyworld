@@ -1,6 +1,9 @@
 #define _POSIX_C_SOURCE 200809L
 #include "ttyworld.h"
 
+void benchmark(TtyMesh mesh, int clear_only, const TtyLights *lights);
+void benchmark_shaped(TtyMesh mesh, const TtyLights *lights, int dual_color);
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

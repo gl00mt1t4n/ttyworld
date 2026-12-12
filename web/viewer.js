@@ -17,7 +17,6 @@ const styleMixSlider = document.querySelector('#styleMix');
 const atmoCheck = document.querySelector('#atmo');
 const anchorCheck = document.querySelector('#anchor');
 const taaCheck = document.querySelector('#taa');
-const halfBlockCheck = document.querySelector('#halfBlock');
 const file = document.querySelector('#file');
 const status = document.querySelector('#status');
 const keysHelp = document.querySelector('#keys');
@@ -30,7 +29,6 @@ let taaEnabled = taaCheck ? taaCheck.checked : true;
 let useNeural = Number(codecSelect?.value) || 0;
 let stylePos = Number(styleSlider?.value) || 0;
 let styleMix = Number(styleMixSlider?.value) || 0;
-let halfBlockEnabled = halfBlockCheck ? halfBlockCheck.checked : false;
 let floor;
 
 const probe = globalThis.ttyworldProbe;
@@ -135,7 +133,7 @@ function draw(time) {
                        timePreset, Number(atmoEnabled), 1, 1,
                        Number(anchorEnabled), (time || performance.now()) * 0.001,
                        Number(taaEnabled), useNeural, stylePos, styleMix,
-                       Number(halfBlockEnabled), presentCodeFor(renderMode));
+                       0, presentCodeFor(renderMode));
     const buf = wasm.memory.buffer;
     const count = cols * rows;
     const glyphs = new Uint8Array(buf, wasm.glyphs_ptr(), count);
@@ -316,10 +314,6 @@ try {
   });
   taaCheck?.addEventListener('change', () => {
     taaEnabled = taaCheck.checked;
-    redraw();
-  });
-  halfBlockCheck?.addEventListener('change', () => {
-    halfBlockEnabled = halfBlockCheck.checked;
     redraw();
   });
   codecSelect?.addEventListener('change', () => {

@@ -9,6 +9,9 @@ static int rendering;
 void *__real_malloc(size_t size);
 void *__real_calloc(size_t count, size_t size);
 void *__real_realloc(void *ptr, size_t size);
+void *__wrap_malloc(size_t size);
+void *__wrap_calloc(size_t count, size_t size);
+void *__wrap_realloc(void *ptr, size_t size);
 void *__wrap_malloc(size_t size) { assert(!rendering); return __real_malloc(size); }
 void *__wrap_calloc(size_t count, size_t size) { assert(!rendering); return __real_calloc(count, size); }
 void *__wrap_realloc(void *ptr, size_t size) { assert(!rendering); return __real_realloc(ptr, size); }
