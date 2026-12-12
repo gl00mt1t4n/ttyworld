@@ -138,8 +138,8 @@ EXPORT(clear_preset) void clear_preset(void) {
 EXPORT(move_player) void move_player(double x, double y, double z,
                                      double dx, double dy, double dz,
                                      double radius, double step_h) {
-    moved_pos = tty_collide_move_chunks(current(), &chunk_grids[active], (TtyVertex){x, y, z},
-                                        (TtyVertex){dx, dy, dz}, radius, step_h);
+    moved_pos = tty_collide_player(current(), &chunk_grids[active], (TtyVertex){x, y, z},
+                                   (TtyVertex){dx, dy, dz}, radius, 1.60, step_h);
 }
 EXPORT(moved_x) double moved_x(void) { return moved_pos.x; }
 EXPORT(moved_y) double moved_y(void) { return moved_pos.y; }

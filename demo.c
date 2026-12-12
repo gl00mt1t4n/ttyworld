@@ -180,7 +180,7 @@ int main(int argc, char **argv) {
         TtyFrame df = {width, height, 0.5, dg, dd, NULL};
         TtyView dv = is_hd_obs
             ? (TtyView){.yaw = 0.0, .pitch = 0.04, .distance = 0.0, .target = {0.0, 1.65, -8.0}}
-            : (TtyView){.yaw = 0.0, .pitch = 0.10, .distance = 0.0, .target = {0.0, 1.65, -20.0}};
+            : (TtyView){.yaw = 0.0, .pitch = 0.10, .distance = 0.0, .target = {0.0, 2.15, -20.0}};
         TtyLights dl = {.sun = {-2.5, 3.2, -1.8}, .ambient = 0.06, .direct = 0.60};
         if (sun_preset == 1) dl = (TtyLights){.sun = {-4.0, 1.05, -2.2}, .ambient = 0.05, .direct = 0.56, .lamp = {0, 0.8, 0}, .lamp_power = 0.8};
         else if (sun_preset == 2) dl = (TtyLights){.sun = {0, 1, 0}, .ambient = 0.04, .direct = 0.0, .lamp = {0, 1.2, -0.8}, .lamp_power = 4.0};

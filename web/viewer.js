@@ -57,7 +57,7 @@ syncSurface();
 
 async function openRenderer() {
   const start = probe && now();
-  const response = await fetch(new URL('ttyworld.wasm?v=9', import.meta.url));
+  const response = await fetch(new URL('ttyworld.wasm?v=11', import.meta.url));
   if (!response.ok) throw new Error(`Renderer HTTP ${response.status}`);
   const bytes = await response.arrayBuffer();
   const fetched = probe && now();
@@ -88,9 +88,9 @@ function resetView() {
   } else if (selected === 'observatory' || selected === 'observatory_hd') {
     camera = {yaw: 0, pitch: .04, distance: 0, x: 0, y: 1.65, z: -8};
   } else if (selected === 'sponza') {
-    camera = {yaw: -1.57, pitch: .06, distance: 0, x: -8.5, y: 1.65, z: 0};
+    camera = {yaw: -1.57, pitch: .06, distance: 0, x: -8.5, y: 2.95, z: 0};
   } else if (selected === 'taj_mahal_hd') {
-    camera = {yaw: 0, pitch: .10, distance: 0, x: 0, y: 1.65, z: -20.0};
+    camera = {yaw: 0, pitch: .10, distance: 0, x: 0, y: 2.15, z: -20.0};
   } else if (selected === 'taj_mahal') {
     camera = {yaw: -.34, pitch: -.11, distance: 0, x: -.65, y: .21, z: -1.83};
   } else {
@@ -162,7 +162,7 @@ function draw(time) {
       }
       if (dx || dy || dz) {
         const prevY = camera.y;
-        wasm.move_player(camera.x, camera.y, camera.z, dx, dy, dz, 0.26, flying ? 0.0 : 0.24);
+        wasm.move_player(camera.x, camera.y, camera.z, dx, dy, dz, 0.26, flying ? 0.0 : 0.45);
         camera.x = wasm.moved_x();
         let ny = wasm.moved_y();
         camera.z = wasm.moved_z();
@@ -375,9 +375,10 @@ async function choose(name, localFile) {
       reservedWasmPages: wasm.memory.buffer.byteLength / 65536,
     };
     scene.value = name;
-    document.title = `ttyworld / ${scene.selectedOptions[0].text}`;
+    const label = scene.selectedOptions[0]?.text ?? name;
+    document.title = `ttyworld / ${label}`;
     resetView();
-    status.textContent = localFile ? `Loaded ${localFile.name}` : `Viewing ${scene.selectedOptions[0].text}`;
+    status.textContent = localFile ? `Loaded ${localFile.name}` : `Viewing ${label}`;
   } catch (error) {
     if (id !== request) return;
     scene.value = selected;

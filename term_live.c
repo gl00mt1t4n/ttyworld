@@ -156,11 +156,11 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
     const double walk_speed = 2.6;
     TtyView view;
     if (is_hd_obs == 2) {
-        view = (TtyView){.yaw = -1.57, .pitch = 0.06, .distance = 0.0, .target = {-8.5, 1.65, 0.0}};
+        view = (TtyView){.yaw = -1.57, .pitch = 0.06, .distance = 0.0, .target = {-8.5, 2.95, 0.0}};
     } else if (is_hd_obs) {
         view = (TtyView){.yaw = 0.0, .pitch = 0.04, .distance = 0.0, .target = {0.0, 1.65, -8.0}};
     } else if (is_hd_taj) {
-        view = (TtyView){.yaw = 0.0, .pitch = 0.10, .distance = 0.0, .target = {0.0, 1.65, -20.0}};
+        view = (TtyView){.yaw = 0.0, .pitch = 0.10, .distance = 0.0, .target = {0.0, 2.15, -20.0}};
     } else {
         view = (TtyView){.yaw = 0.0, .pitch = 0.06, .distance = 0.0,
                          .target = {0.0, model_extent * 0.05, -model_extent * 1.45}};
@@ -411,7 +411,7 @@ int run_terminal_live(TtyMesh mesh, const char *label, double model_extent, int 
         if (dx != 0.0 || dy != 0.0 || dz != 0.0) {
             double prev_y = view.target.y;
             TtyVertex delta = {dx, dy, dz};
-            TtyVertex next_p = tty_collide_move_chunks(mesh, &chunk_grid, view.target, delta, 0.26, flying ? 0.0 : 0.24);
+            TtyVertex next_p = tty_collide_player(mesh, &chunk_grid, view.target, delta, 0.26, 1.60, flying ? 0.0 : 0.45);
             if (next_p.y < floor_y) {
                 next_p.y = floor_y;
                 if (flying && dy < 0.0) flying = 0;

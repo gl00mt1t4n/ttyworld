@@ -2933,3 +2933,55 @@ TtyVertex tty_collide_move_chunks(TtyMesh mesh, const TtyChunkGrid *grid,
     }
     return cur;
 }
+
+static int capsule_hits_chunks(TtyMesh mesh, const TtyChunkGrid *grid,
+                               TtyVertex eye, double radius, double eye_height, double foot_lift) {
+    if (sphere_hits_chunks(mesh, grid, eye, radius)) return 1;
+    if (eye_height <= radius * 2.0) return 0;
+    double foot_y = eye.y - (eye_height - radius) + foot_lift;
+    double mid_y = 0.5 * (eye.y + foot_y);
+    if (sphere_hits_chunks(mesh, grid, (TtyVertex){eye.x, foot_y, eye.z}, radius)) return 1;
+    if (sphere_hits_chunks(mesh, grid, (TtyVertex){eye.x, mid_y, eye.z}, radius)) return 1;
+    return 0;
+}
+
+TtyVertex tty_collide_player(TtyMesh mesh, const TtyChunkGrid *grid,
+                             TtyVertex pos, TtyVertex delta,
+                             double radius, double eye_height, double step_height) {
+    if (radius <= 0.0 || mesh.count == 0) {
+        return (TtyVertex){pos.x + delta.x, pos.y + delta.y, pos.z + delta.z};
+    }
+    double max_step = radius * 0.45;
+    double dist = sqrt(delta.x * delta.x + delta.y * delta.y + delta.z * delta.z);
+    int steps = (dist > max_step && max_step > 1e-6) ? (int)(dist / max_step) + 1 : 1;
+    if (steps > 16) steps = 16;
+    double inv = 1.0 / (double)steps;
+    TtyVertex step = {delta.x * inv, delta.y * inv, delta.z * inv};
+
+    TtyVertex cur = pos;
+    for (int s = 0; s < steps; ++s) {
+        if (step.x != 0.0) {
+            TtyVertex nx = {cur.x + step.x, cur.y, cur.z};
+            if (!capsule_hits_chunks(mesh, grid, nx, radius, eye_height, 0.08)) {
+                cur = nx;
+            } else if (step_height > 0.0) {
+                TtyVertex up = {cur.x + step.x, cur.y + step_height, cur.z};
+                if (!capsule_hits_chunks(mesh, grid, up, radius, eye_height, 0.08)) cur = up;
+            }
+        }
+        if (step.z != 0.0) {
+            TtyVertex nz = {cur.x, cur.y, cur.z + step.z};
+            if (!capsule_hits_chunks(mesh, grid, nz, radius, eye_height, 0.08)) {
+                cur = nz;
+            } else if (step_height > 0.0) {
+                TtyVertex up = {cur.x, cur.y + step_height, cur.z + step.z};
+                if (!capsule_hits_chunks(mesh, grid, up, radius, eye_height, 0.08)) cur = up;
+            }
+        }
+        if (step.y != 0.0) {
+            TtyVertex ny = {cur.x, cur.y + step.y, cur.z};
+            if (!capsule_hits_chunks(mesh, grid, ny, radius, eye_height, 0.0)) cur = ny;
+        }
+    }
+    return cur;
+}

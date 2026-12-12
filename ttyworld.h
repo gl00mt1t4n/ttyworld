@@ -238,6 +238,11 @@ TtyVertex tty_collide_move_chunks(TtyMesh mesh, const TtyChunkGrid *grid,
                                   TtyVertex pos, TtyVertex delta,
                                   double radius, double step_height);
 
+/* Human-body 3-sphere capsule collision (feet at pos.y - eye_height + radius, torso, head at pos.y). */
+TtyVertex tty_collide_player(TtyMesh mesh, const TtyChunkGrid *grid,
+                             TtyVertex pos, TtyVertex delta,
+                             double radius, double eye_height, double step_height);
+
 /* Optional persistent worker thread pool for native multi-threaded band rendering.
    Call once at startup (num_threads <= 0 auto-detects up to 8 cores) and shutdown on exit.
    No-op on WASM. Zero heap allocations during steady-state rendering. */
