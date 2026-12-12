@@ -4,6 +4,9 @@ import {contours, observatoryFloor, samplesX, samplesY} from './contours.mjs';
 const view = document.querySelector('#view');
 const canvas = document.querySelector('#canvas');
 const ctx = canvas.getContext('2d', {alpha: false});
+const bgCanvas = document.createElement('canvas');
+const bgCtx = bgCanvas.getContext('2d');
+let bgImg = null, bgU32 = null, bgW = 0, bgH = 0;
 const hud = document.querySelector('.hud');
 const measure = document.createElement('canvas').getContext('2d');
 const scene = document.querySelector('#scene');
@@ -162,68 +165,73 @@ function draw(time) {
     ctx.fillRect(0, 0, width, height);
     const ox = Math.floor((width - cols * cellW) * 0.5);
     const oy = Math.floor((height - rows * cellH) * 0.5);
-    ctx.font = `600 ${fontPx}px ${fontFamily}`;
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'middle';
-    const midY = cellH * 0.52;
-    /* Pass 1: horizontal run-batched background rects (avoids fillStyle thrash). */
-    let lastStyle = '';
-    for (let r = 0, rowOff = 0; r < rows; r++, rowOff += cols) {
-      const py = oy + r * cellH;
-      let c = 0;
-      while (c < cols) {
-        const j = (rowOff + c) * 3;
-        const br = bg[j], bgc = bg[j + 1], bb = bg[j + 2];
-        if ((br | bgc | bb) === 0) { c++; continue; }
-        let end = c + 1;
-        while (end < cols) {
-          const k = (rowOff + end) * 3;
-          if (bg[k] !== br || bg[k + 1] !== bgc || bg[k + 2] !== bb) break;
-          end++;
+
+    /* Pass 1: Single GPU blit for ALL cell backgrounds + ALL 2x half-block pixels.
+       Stays ~0.15ms even with per-cell Bayer 4x4 dithering (zero fillRect thrash). */
+    const subH = rows * 2;
+    if (bgW !== cols || bgH !== subH) {
+      bgCanvas.width = cols;
+      bgCanvas.height = subH;
+      bgImg = bgCtx.createImageData(cols, subH);
+      bgU32 = new Uint32Array(bgImg.data.buffer);
+      bgW = cols;
+      bgH = subH;
+    }
+    for (let r = 0, rowOff = 0, topRow = 0; r < rows; r++, rowOff += cols, topRow += cols * 2) {
+      const botRow = topRow + cols;
+      for (let c = 0; c < cols; c++) {
+        const idx = rowOff + c;
+        const j = idx * 3;
+        const g0 = glyphs[idx];
+        const bgPx = 0xFF000000 | (bg[j + 2] << 16) | (bg[j + 1] << 8) | bg[j];
+        if (g0 === 1) {
+          bgU32[topRow + c] = 0xFF000000 | (fg[j + 2] << 16) | (fg[j + 1] << 8) | fg[j];
+          bgU32[botRow + c] = bgPx;
+        } else if (g0 === 2) {
+          bgU32[topRow + c] = bgPx;
+          bgU32[botRow + c] = 0xFF000000 | (fg[j + 2] << 16) | (fg[j + 1] << 8) | fg[j];
+        } else {
+          bgU32[topRow + c] = bgPx;
+          bgU32[botRow + c] = bgPx;
         }
-        const style = `rgb(${br},${bgc},${bb})`;
-        if (style !== lastStyle) { ctx.fillStyle = style; lastStyle = style; }
-        ctx.fillRect(ox + c * cellW, py, (end - c) * cellW + 0.5, cellH + 0.5);
-        c = end;
       }
     }
-    /* Pass 2: horizontal run-batched monospace foreground strings (+ exact half-blocks). */
-    const halfH = cellH * 0.5;
-    for (let r = 0, rowOff = 0; r < rows; r++, rowOff += cols) {
-      const topY = oy + r * cellH;
-      const py = topY + midY;
-      let c = 0;
-      while (c < cols) {
-        const g0 = glyphs[rowOff + c];
-        if (g0 === 32) { c++; continue; }
-        const j = (rowOff + c) * 3;
-        const fr = fg[j], fgc = fg[j + 1], fb = fg[j + 2];
-        const style = `rgb(${fr},${fgc},${fb})`;
-        if (style !== lastStyle) { ctx.fillStyle = style; lastStyle = style; }
-        if (g0 === 1 || g0 === 2) {
-          /* Horizontal run-batched pixel-exact half-block edge */
+    bgCtx.putImageData(bgImg, 0, 0);
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(bgCanvas, ox, oy, cols * cellW, rows * cellH);
+
+    /* Pass 2: Horizontal run-batched monospace ASCII glyphs (half-blocks already drawn above). */
+    if (renderMode !== 'pixels2x') {
+      ctx.font = `600 ${fontPx}px ${fontFamily}`;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      const midY = cellH * 0.52;
+      const fgTol = ditherEnabled ? 28 : 0;
+      let lastStyle = '';
+      for (let r = 0, rowOff = 0; r < rows; r++, rowOff += cols) {
+        const py = oy + r * cellH + midY;
+        let c = 0;
+        while (c < cols) {
+          const g0 = glyphs[rowOff + c];
+          if (g0 === 32 || g0 === 1 || g0 === 2) { c++; continue; }
+          const j = (rowOff + c) * 3;
+          const fr = fg[j], fgc = fg[j + 1], fb = fg[j + 2];
+          const style = `rgb(${fr},${fgc},${fb})`;
+          if (style !== lastStyle) { ctx.fillStyle = style; lastStyle = style; }
+          let run = String.fromCharCode(g0);
           let end = c + 1;
-          while (end < cols && glyphs[rowOff + end] === g0) {
+          while (end < cols) {
+            const g = glyphs[rowOff + end];
+            if (g === 32 || g === 1 || g === 2) break;
             const k = (rowOff + end) * 3;
-            if (fg[k] !== fr || fg[k + 1] !== fgc || fg[k + 2] !== fb) break;
+            const dr = fg[k] - fr, dg = fg[k + 1] - fgc, db = fg[k + 2] - fb;
+            if ((dr < 0 ? -dr : dr) + (dg < 0 ? -dg : dg) + (db < 0 ? -db : db) > fgTol) break;
+            run += String.fromCharCode(g);
             end++;
           }
-          ctx.fillRect(ox + c * cellW, g0 === 1 ? topY : topY + halfH, (end - c) * cellW + 0.5, halfH + 0.5);
+          ctx.fillText(run, ox + c * cellW, py);
           c = end;
-          continue;
         }
-        let run = String.fromCharCode(g0);
-        let end = c + 1;
-        while (end < cols) {
-          const g = glyphs[rowOff + end];
-          if (g === 32 || g === 1 || g === 2) break;
-          const k = (rowOff + end) * 3;
-          if (fg[k] !== fr || fg[k + 1] !== fgc || fg[k + 2] !== fb) break;
-          run += String.fromCharCode(g);
-          end++;
-        }
-        ctx.fillText(run, ox + c * cellW, py);
-        c = end;
       }
     }
     if (keys.size) redraw();
