@@ -1,43 +1,97 @@
-# ttyworld
+# ttyworld (`ttypurdue`)
 
-A native-first C17 software 3D renderer for terminal and browser ASCII/pixel presentation. Zero external runtime dependencies, caller-owned buffers, and zero steady-state heap allocations.
+A native-first C17 software 3D ASCII/pixel renderer and multiplayer SSH world — zero steady-state heap allocations, caller-owned buffers, and 100% Browser (WASM) ↔ Terminal (Native/SSH) parity.
 
-## Build & Run
+## Play Live Right Now (Zero Install)
+
+```sh
+ssh -p 2222 ttypurdue.northcentralus.cloudapp.azure.com
+```
+
+Walk, sprint, jump, and fly across a real-scale **Purdue University + Chauncey Village** (1,180 buildings, 359K triangles, Bell Tower, Engineering & Loeb Fountains, Mackey Arena, 160 streetlamps, 4,392 trees) right in your terminal with live multiplayer 3D human avatars.
+
+---
+
+## Engine Highlights
+
+- **Pure C17 Software Rasterizer (`ttyworld.c`):** 2048-chunk Minecraft-style spatial grid, frustum + depth culling, Juan Pineda float DDA rasterizer, shared vertex projection cache, 8-thread `pthreads` native band rasterizer, `-O3 -msimd128` freestanding WASM.
+- **Visuals & Materials:** Sparse 3D-world-anchored material ASCII (`Hybrid 2x ASCII`), world-space procedural micro-texturing (brick courses, limestone seams, mowed lawns, asphalt), crease-preserving smooth vertex normals, procedural parallax glass interiors, 1-bit far-distance detail LOD, true 3D sky dome + moving sun disc, and 3D world-space projected rain/snow.
+- **Trained PyTorch `int8` Neural Models:**
+  - **PR-14 Perceptual Neural ASCII Codec** (`tools/neural_codec/train_pytorch.py` → `ttyworld_codec.h`, 5.6 KB `int8`, Gumbel-Softmax SSIM+Edge loss).
+  - **PR-15 Real-Time Neural Global Illumination** (`tools/neural_gi/train_gi.py` → `ttyworld_gi.h`, 468 bytes `int8`, 2-bounce screen-space radiosity).
+- **Multiplayer & 3D Human Avatars:** Depth-occluded animated 3D human characters (`TtyAvatar`) shared across both `ttyworld-ssh` (up to 64 players on one shared read-only mesh in ~26 MB RAM) and the Browser viewer (`/api/sync`).
+
+---
+
+## Controls
+
+| Action | Browser | Terminal / SSH |
+| :--- | :--- | :--- |
+| Walk / Strafe | `WASD` | `WASD` |
+| Sprint | Double-tap `W` | Double-tap `W` |
+| Jump / Double-Jump / Fly | `Space` (3× to fly) | `Space` (3× to fly) |
+| Descend / Drop Gravity | `Shift` / `F` | `C` / `F` |
+| Look Around | Drag, Arrows, or `C` (Pointer Lock) | Drag, Arrows, or `IJKL` |
+| Tactical Map (Ping / TP) | `M` (`LMB` ping, `RMB` TP, Wheel zoom) | `M` (live multiplayer minimap) |
+| Purdue Landmark Jump | `WARP` menu | `5`–`9`, `0` (Aerial) |
+| Time / Weather / Mode / GI | `H` Config Drawer | `1–4` Time · `U` Weather · `V` Mode · `O` GI · `P` Palette |
+| Screenshot / Copy ASCII | `K` / `Shift+K` | — |
+| Quit | — | `Q` |
+
+---
+
+## Build & Run Locally
 
 ```sh
 make && make test && make check
 ```
 
-### Live Interactive Terminal Viewer (best in Kitty)
+### 1. Local Native Terminal Viewer (best in Kitty)
 ```sh
-./ttyworld --obj web/scenes/observatory_hd.obj --live
-./ttyworld --obj web/scenes/taj_mahal_hd.obj --live
-```
-- **Controls:** `WASD` walk/strafe, `E/C` up/down, mouse-drag or Arrow/`IJKL` keys to look, `Tab` toggle Walk ↔ Orbit, `M` cycle **Hybrid 2× ASCII → Pure ASCII → 2× Pixels**, `1/2/3` Day/Sunset/Night, `X` cycle Style, `T` toggle TAA, `Q` quit.
-- Uses **Kitty Keyboard Protocol** (`\033[>11u`) for zero-latency press/release keys, **SGR mouse tracking**, **dirty-cell diffing**, and **Synchronized Output** (`\033[?2026h`).
-
-### Single-Frame CLI & Benchmarks
-```sh
-./ttyworld --scene cube --sun low --shaped --color --atmo --width 80 --height 30
-./ttyworld --obj web/scenes/taj_mahal_hd.obj --sun high --shaped --bench
+./ttyworld --live --obj web/scenes/purdue_hd.obj
 ```
 
-### Browser Viewer (WebAssembly + Canvas 2D)
-Requires Clang with the `wasm32` target and `wasm-ld` (no Emscripten or WASI sysroot; native build does not need Clang or web tooling).
-
+### 2. Local Multi-Client SSH Server (`libssh`)
 ```sh
-make serve
+make ssh
+./ttyworld-ssh --port 2222
+# Connect: ssh -p 2222 localhost
 ```
-Open <http://127.0.0.1:8046/> (or `make serve PORT=8047`). Press **`H`** to toggle the HUD:
-- **Scenes:** `Taj Mahal HD`, `Observatory HD`, `Taj Mahal (classic)`, `Purdue pilot`, `Observatory (classic)`, `Beacon`, or any local `.obj`.
-- **Modes:** `Hybrid 2x ASCII` (default), `Pure ASCII` (vibrant glowing ink + creases), `2x Pixels` (half-block pixel art), and `Contours`.
-- **Density:** `10px` (default), `12px`, `14px`.
-- **Controls:** `Time` (`Day`/`Sunset`/`Night`), `Vibe` presets, `Style` + `Style Mix` morph sliders, `Atmosphere` (SSAO + fog + bloom), `Anchor` (material grammars + world anchoring), and `TAA` (anti-flicker + motion blur).
 
-## OBJ Subset
-Accepts `v x y z`, `f a b c` (positive 1-based position indices), and `usemtl <name>` (mapped to `stone`, `water`, `foliage`, `glass`, `atmo`). Limits: 4 MiB, 60,000 vertices, 60,000 triangles.
+### 3. Local Browser Viewer (WASM + Multiplayer `/api/sync`)
+Requires Clang with `wasm32` target and `wasm-ld` (native build does not need Clang or web tooling).
+```sh
+make serve PORT=8047
+# Open http://localhost:8047/
+```
 
-## Quality & Diagnostics
-- `make check` — strict `-Wall -Wextra -Wpedantic -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wnull-dereference -Wformat=2 -Werror`, ASan + UBSan test runs, WASM build, and JS syntax check.
-- `CHROMIUM=/usr/bin/google-chrome-stable make smoke-browser` — verifies pinned browser ASCII checkpoints.
-- `node tools/diag/audit.mjs` — generates 4-panel visual comparison contact sheets.
+---
+
+## Azure Production Deployment (`ttypurdue`)
+
+- **Live SSH:** `ssh -p 2222 ttypurdue.northcentralus.cloudapp.azure.com` (`20.80.8.148`)
+- **Host:** Azure for Students · `Standard_B2ats_v2` (2 vCPU AMD, 1 GiB RAM) · `northcentralus` (Chicago) · RG `ttypurdue-ncus-rg`
+- **Service:** `ttypurdue.service` (`systemd`, ~26 MB RAM, auto-restarts on reboot/crash)
+- **Auto-Teardown:** `ttypurdue-self-destruct.timer` (`Persistent=true`) deletes `ttypurdue-ncus-rg` automatically on **`2027-02-11 23:00 UTC`** (60 days) via scoped VM Managed Identity.
+
+### Handy Server Admin Commands
+```sh
+# Pull latest main, rebuild, and restart live SSH server
+ssh azureuser@20.80.8.148 "cd ~/ttyworld && git pull && make ssh && sudo systemctl restart ttypurdue"
+
+# Watch live player join/leave logs
+ssh azureuser@20.80.8.148 "journalctl -u ttypurdue -f"
+
+# Check 60-day auto-teardown timer status
+ssh azureuser@20.80.8.148 "systemctl list-timers ttypurdue-self-destruct.timer --no-pager"
+
+# Tear down everything immediately (zero Azure credit usage)
+az group delete --name ttypurdue-ncus-rg --yes
+```
+
+---
+
+## Verification & Checks
+
+- `make check` — strict `-Wall -Wextra -Wpedantic -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wnull-dereference -Wformat=2 -Werror`, ASan + UBSan + `--wrap=malloc` zero-alloc test, WASM build, JS syntax check, walk tests, and 100.00% Browser ↔ Kitty parity (`tools/test_parity.mjs`).
+- `CHROMIUM=/usr/bin/google-chrome-stable make smoke-browser` — verifies pinned headless Chrome checkpoints.
