@@ -96,12 +96,6 @@ static double mono_sec(void) {
     return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
 }
 
-static void sleep_ms(int ms) {
-    if (ms <= 0) return;
-    struct timespec ts = {ms / 1000, (long)(ms % 1000) * 1000000L};
-    nanosleep(&ts, NULL);
-}
-
 static inline char *put_str(char *p, const char *s) {
     while (*s) *p++ = *s++;
     return p;
@@ -386,6 +380,7 @@ static void *client_thread(void *arg) {
     ssh_callbacks_init(&scb);
     ssh_set_server_callbacks(session, &scb);
     ssh_set_auth_methods(session, SSH_AUTH_METHOD_NONE | SSH_AUTH_METHOD_PASSWORD | SSH_AUTH_METHOD_PUBLICKEY);
+    ssh_options_set(session, SSH_OPTIONS_COMPRESSION, "yes");
 
     if (ssh_handle_key_exchange(session) != SSH_OK) {
         ssh_disconnect(session);
@@ -491,8 +486,8 @@ static void *client_thread(void *arg) {
         return NULL;
     }
 
-    /* Alternate screen + hide cursor + SGR mouse drag */
-    const char *init_seq = "\033[?1049h\033[?25l\033[?1002h\033[?1006h\033[2J";
+    /* Alternate screen + hide cursor + SGR mouse drag + Kitty keyboard protocol (flags=11: press/release) */
+    const char *init_seq = "\033[?1049h\033[?25l\033[?1002h\033[?1006h\033[>11u\033[2J";
     (void)channel_write_all(st.channel, init_seq, strlen(init_seq));
 
     SharedScene *sc = &g_scenes[scene_idx];
@@ -504,8 +499,8 @@ static void *client_thread(void *arg) {
     TtyView view = sc->spawn;
     double floor_y = view.target.y;
     double vel_x = 0.0, vel_y = 0.0, vel_z = 0.0;
-    int on_ground = 1, jumps_used = 0, flying = 0;
-    int sprinting = 0;
+    int on_ground = 1, jumps_used = 0, flying = 0, prev_space = 0;
+    int sprinting = 0, prev_w = 0;
     double last_w_tap = -10.0;
     float walk_phase = 0.0f;
 
@@ -521,6 +516,9 @@ static void *client_thread(void *arg) {
 
     double t_w = -1, t_s = -1, t_a = -1, t_d = -1, t_up = -1, t_dn = -1;
     double t_yl = -1, t_yr = -1, t_pu = -1, t_pd = -1;
+    int k_w = 0, k_s = 0, k_a = 0, k_d = 0, k_up = 0, k_dn = 0;
+    int k_yl = 0, k_yr = 0, k_pu = 0, k_pd = 0;
+    int kitty_kbd = 0;
     int mouse_down = 0, last_mx = 0, last_my = 0;
 
     TtyTemporalHistory hist = {
@@ -553,128 +551,186 @@ static void *client_thread(void *arg) {
         last_t = now;
         if (dt > 1e-4) fps = fps * 0.85 + (1.0 / dt) * 0.15;
 
-        unsigned char kbuf[256];
-        int n = ssh_channel_read_nonblocking(st.channel, kbuf, sizeof kbuf, 0);
-        if (n < 0) break;
-        if (n > 0) {
+        /* Drain ALL pending SSH input packets before rendering (zero queued input lag!) */
+        unsigned char kbuf[512];
+        int n;
+        while (!quit && (n = ssh_channel_read_nonblocking(st.channel, kbuf, sizeof kbuf, 0)) > 0) {
             last_input = now;
             active_until = now + 0.35;
-        }
-        for (int i = 0; i < n; ++i) {
-            unsigned char c = kbuf[i];
-            if (c == 'q' || c == 'Q' || c == 3 || c == 4) { quit = 1; break; }
-            if (c == 27 && i + 2 < n && kbuf[i + 1] == '[' && kbuf[i + 2] == '<') {
-                int j = i + 3, btn = 0, mx = 0, my = 0;
-                while (j < n && kbuf[j] >= '0' && kbuf[j] <= '9') btn = btn * 10 + (kbuf[j++] - '0');
-                if (j < n && kbuf[j] == ';') ++j;
-                while (j < n && kbuf[j] >= '0' && kbuf[j] <= '9') mx = mx * 10 + (kbuf[j++] - '0');
-                if (j < n && kbuf[j] == ';') ++j;
-                while (j < n && kbuf[j] >= '0' && kbuf[j] <= '9') my = my * 10 + (kbuf[j++] - '0');
-                if (j < n && (kbuf[j] == 'M' || kbuf[j] == 'm')) {
-                    if (kbuf[j] == 'M' && (btn & 3) == 0) {
-                        if (mouse_down) {
-                            view.yaw -= (mx - last_mx) * 0.032;
-                            view.pitch -= (my - last_my) * 0.042;
+            for (int i = 0; i < n; ++i) {
+                unsigned char c = kbuf[i];
+                if (c == 'q' || c == 'Q' || c == 3 || c == 4) { quit = 1; break; }
+                if (c == 27 && i + 2 < n && kbuf[i + 1] == '[' && kbuf[i + 2] == '<') {
+                    int j = i + 3, btn = 0, mx = 0, my = 0;
+                    while (j < n && kbuf[j] >= '0' && kbuf[j] <= '9') btn = btn * 10 + (kbuf[j++] - '0');
+                    if (j < n && kbuf[j] == ';') ++j;
+                    while (j < n && kbuf[j] >= '0' && kbuf[j] <= '9') mx = mx * 10 + (kbuf[j++] - '0');
+                    if (j < n && kbuf[j] == ';') ++j;
+                    while (j < n && kbuf[j] >= '0' && kbuf[j] <= '9') my = my * 10 + (kbuf[j++] - '0');
+                    if (j < n && (kbuf[j] == 'M' || kbuf[j] == 'm')) {
+                        if (kbuf[j] == 'M' && (btn & 3) == 0) {
+                            if (mouse_down) {
+                                view.yaw -= (mx - last_mx) * 0.032;
+                                view.pitch -= (my - last_my) * 0.042;
+                            }
+                            mouse_down = 1; last_mx = mx; last_my = my;
+                        } else if (kbuf[j] == 'm') {
+                            mouse_down = 0;
                         }
-                        mouse_down = 1; last_mx = mx; last_my = my;
-                    } else if (kbuf[j] == 'm') {
-                        mouse_down = 0;
+                        i = j;
+                        continue;
                     }
-                    i = j;
-                    continue;
                 }
-            }
-            if (c == 27 && i + 2 < n && kbuf[i + 1] == '[') {
-                unsigned char dir = kbuf[i + 2];
-                if (dir == 'A') { t_pu = now; i += 2; continue; }
-                if (dir == 'B') { t_pd = now; i += 2; continue; }
-                if (dir == 'C') { t_yr = now; i += 2; continue; }
-                if (dir == 'D') { t_yl = now; i += 2; continue; }
-            }
-            if (c == 'w' || c == 'W') {
-                if (now - t_w > 0.09 && now - last_w_tap < 0.30) sprinting = 1;
-                if (now - t_w > 0.09) last_w_tap = now;
-                t_w = now;
-            }
-            else if (c == 's' || c == 'S') t_s = now;
-            else if (c == 'a' || c == 'A') t_a = now;
-            else if (c == 'd' || c == 'D') t_d = now;
-            else if (c == ' ') {
-                if (!flying) {
-                    if (on_ground) { vel_y = 6.2; on_ground = 0; jumps_used = 1; }
-                    else if (jumps_used == 1) { vel_y = 5.8; jumps_used = 2; }
-                    else { flying = 1; vel_y = 0.0; jumps_used = 3; }
+                if (c == 27 && i + 1 < n && kbuf[i + 1] == '[') {
+                    /* Kitty CSI-u & extended arrow press/release parser */
+                    int j = i + 2, p1 = 0, p2 = 0, kev = 1, has_p1 = 0;
+                    while (j < n && kbuf[j] >= '0' && kbuf[j] <= '9') { p1 = p1 * 10 + (kbuf[j++] - '0'); has_p1 = 1; }
+                    while (j < n && (kbuf[j] == ':' || (kbuf[j] >= '0' && kbuf[j] <= '9'))) ++j;
+                    if (j < n && kbuf[j] == ';') {
+                        ++j;
+                        while (j < n && kbuf[j] >= '0' && kbuf[j] <= '9') p2 = p2 * 10 + (kbuf[j++] - '0');
+                        if (j < n && kbuf[j] == ':') {
+                            ++j; kev = 0;
+                            while (j < n && kbuf[j] >= '0' && kbuf[j] <= '9') kev = kev * 10 + (kbuf[j++] - '0');
+                        }
+                    }
+                    if (j < n && (kbuf[j] == 'u' || kbuf[j] == 'A' || kbuf[j] == 'B' || kbuf[j] == 'C' || kbuf[j] == 'D')) {
+                        unsigned char fin = kbuf[j];
+                        int pressed = (kev != 3);
+                        if (fin == 'u' || kev == 3) kitty_kbd = 1;
+                        if (fin == 'D') { k_yl = pressed; if (pressed) t_yl = now; }
+                        else if (fin == 'C') { k_yr = pressed; if (pressed) t_yr = now; }
+                        else if (fin == 'A') { k_pu = pressed; if (pressed) t_pu = now; }
+                        else if (fin == 'B') { k_pd = pressed; if (pressed) t_pd = now; }
+                        else if (fin == 'u' && has_p1) {
+                            int ch = (p1 >= 'A' && p1 <= 'Z') ? (p1 + 32) : p1;
+                            if (ch == 'c' && p2 >= 5 && ((p2 - 1) & 4)) { quit = 1; break; }
+                            if (ch == 'w') { k_w = pressed; if (pressed) t_w = now; }
+                            else if (ch == 's') { k_s = pressed; if (pressed) t_s = now; }
+                            else if (ch == 'a') { k_a = pressed; if (pressed) t_a = now; }
+                            else if (ch == 'd') { k_d = pressed; if (pressed) t_d = now; }
+                            else if (ch == ' ' || ch == 'e' || ch == 'r') { k_up = pressed; if (pressed) t_up = now; }
+                            else if (ch == 57441 || ch == 57447 || ch == 'c') { k_dn = pressed; if (pressed) t_dn = now; }
+                            else if (ch == 'f' && kev == 1) { if (flying) { flying = 0; on_ground = 0; vel_y = 0.0; } }
+                            else if (ch == 'j') { k_yl = pressed; if (pressed) t_yl = now; }
+                            else if (ch == 'l') { k_yr = pressed; if (pressed) t_yr = now; }
+                            else if (ch == 'i') { k_pu = pressed; if (pressed) t_pu = now; }
+                            else if (ch == 'k') { k_pd = pressed; if (pressed) t_pd = now; }
+                            else if (kev == 1) {
+                                if (ch == 'q' || ch == 27) { quit = 1; break; }
+                                else if (ch == '1') preset = 0;
+                                else if (ch == '2') preset = 1;
+                                else if (ch == '3') preset = 2;
+                                else if (ch == '4') preset = 3;
+                                else if (scene_idx == 0 && ((ch >= '5' && ch <= '9') || ch == '0')) {
+                                    static const double lm_k[6][6] = {
+                                        {0.0, 1.75, -42.0, 0.0, 0.16, 0.0},
+                                        {23.8, 1.75, 128.0, 0.0, 0.08, 0.0},
+                                        {-150.0, 1.75, -276.0, 0.0, 0.08, 0.0},
+                                        {315.0, 2.2, -180.0, -1.57, 0.06, 0.0},
+                                        {-174.2, 3.0, 585.0, 0.0, 0.14, 0.0},
+                                        {0.0, 95.0, -180.0, 0.0, -0.38, 1.0},
+                                    };
+                                    int idx_lm = (ch == '0') ? 5 : (ch - '5');
+                                    view.target = (TtyVertex){lm_k[idx_lm][0], lm_k[idx_lm][1], lm_k[idx_lm][2]};
+                                    view.yaw = lm_k[idx_lm][3]; view.pitch = lm_k[idx_lm][4];
+                                    vel_x = vel_y = vel_z = 0.0;
+                                    flying = (int)lm_k[idx_lm][5]; on_ground = !flying; jumps_used = flying ? 3 : 0;
+                                    hist.prev_width = 0;
+                                }
+                                else if (ch == 'u') weather_mode = (weather_mode >= 4) ? -1 : (weather_mode + 1);
+                                else if (ch == 'p') { palette = (palette + 1) % 6; sent_w = 0; }
+                                else if (ch == 'm') { map_open = !map_open; sent_w = 0; }
+                                else if (ch == 'o') gi_on = !gi_on;
+                                else if (ch == 't') { taa_on = !taa_on; hist.prev_width = 0; }
+                                else if (ch == 'g') atmo_on = !atmo_on;
+                                else if (ch == 'v') {
+                                    present_mode = present_mode == TTY_PRESENT_HYBRID_2X ? TTY_PRESENT_PURE_ASCII
+                                                 : present_mode == TTY_PRESENT_PURE_ASCII ? TTY_PRESENT_PIXELS_2X
+                                                 : TTY_PRESENT_HYBRID_2X;
+                                    hist.prev_width = 0; sent_w = 0;
+                                }
+                            }
+                        }
+                        i = j;
+                        continue;
+                    }
                 }
-                t_up = now;
-            }
-            else if (c == 'c' || c == 'C') t_dn = now;
-            else if (c == 'f' || c == 'F') { if (flying) { flying = 0; on_ground = 0; vel_y = 0.0; } }
-            else if (c == 'j' || c == 'J') t_yl = now;
-            else if (c == 'l' || c == 'L') t_yr = now;
-            else if (c == 'i' || c == 'I') t_pu = now;
-            else if (c == 'k' || c == 'K') t_pd = now;
-            else if (c == '1') preset = 0;
-            else if (c == '2') preset = 1;
-            else if (c == '3') preset = 2;
-            else if (c == '4') preset = 3;
-            else if (c == '\t' && g_scene_count > 1) {
-                /* Live scene switch! */
-                scene_idx = (scene_idx + 1) % g_scene_count;
-                sc = &g_scenes[scene_idx];
-                local_grid = sc->base_grid;
-                local_grid.vert_cache = vcache;
-                local_grid.vert_stamp = vstamp;
-                local_grid.frame_stamp = 0;
-                memset(vstamp, 0, sc->max_vi * sizeof *vstamp);
-                view = sc->spawn;
-                floor_y = view.target.y;
-                vel_x = vel_y = vel_z = 0.0;
-                flying = 0; on_ground = 1; jumps_used = 0;
-                hist.prev_width = 0;
-                sent_w = 0;
-            }
-            else if (scene_idx == 0 && ((c >= '5' && c <= '9') || c == '0')) {
-                static const double lm_pos[6][6] = {
-                    {0.0, 1.75, -42.0, 0.0, 0.16, 0.0},
-                    {23.8, 1.75, 128.0, 0.0, 0.08, 0.0},
-                    {-150.0, 1.75, -276.0, 0.0, 0.08, 0.0},
-                    {315.0, 2.2, -180.0, -1.57, 0.06, 0.0},
-                    {-174.2, 3.0, 585.0, 0.0, 0.14, 0.0},
-                    {0.0, 95.0, -180.0, 0.0, -0.38, 1.0},
-                };
-                int idx_lm = (c == '0') ? 5 : (c - '5');
-                view.target = (TtyVertex){lm_pos[idx_lm][0], lm_pos[idx_lm][1], lm_pos[idx_lm][2]};
-                view.yaw = lm_pos[idx_lm][3];
-                view.pitch = lm_pos[idx_lm][4];
-                vel_x = vel_y = vel_z = 0.0;
-                flying = (int)lm_pos[idx_lm][5];
-                on_ground = !flying;
-                jumps_used = flying ? 3 : 0;
-                hist.prev_width = 0;
-            }
-            else if (c == 'u' || c == 'U') weather_mode = (weather_mode >= 4) ? -1 : (weather_mode + 1);
-            else if (c == 'p' || c == 'P') { palette = (palette + 1) % 6; sent_w = 0; }
-            else if (c == 'm' || c == 'M') { map_open = !map_open; sent_w = 0; }
-            else if (c == 'o' || c == 'O') gi_on = !gi_on;
-            else if (c == 't' || c == 'T') { taa_on = !taa_on; hist.prev_width = 0; }
-            else if (c == 'g' || c == 'G') atmo_on = !atmo_on;
-            else if (c == 'v' || c == 'V') {
-                present_mode = present_mode == TTY_PRESENT_HYBRID_2X ? TTY_PRESENT_PURE_ASCII
-                             : present_mode == TTY_PRESENT_PURE_ASCII ? TTY_PRESENT_PIXELS_2X
-                             : TTY_PRESENT_HYBRID_2X;
-                hist.prev_width = 0;
-                sent_w = 0;
+                if (c == 'w' || c == 'W') t_w = now;
+                else if (c == 's' || c == 'S') t_s = now;
+                else if (c == 'a' || c == 'A') t_a = now;
+                else if (c == 'd' || c == 'D') t_d = now;
+                else if (c == ' ' || c == 'e' || c == 'E') t_up = now;
+                else if (c == 'c' || c == 'C') t_dn = now;
+                else if (c == 'f' || c == 'F') { if (flying) { flying = 0; on_ground = 0; vel_y = 0.0; } }
+                else if (c == 'j' || c == 'J') t_yl = now;
+                else if (c == 'l' || c == 'L') t_yr = now;
+                else if (c == 'i' || c == 'I') t_pu = now;
+                else if (c == 'k' || c == 'K') t_pd = now;
+                else if (c == '1') preset = 0;
+                else if (c == '2') preset = 1;
+                else if (c == '3') preset = 2;
+                else if (c == '4') preset = 3;
+                else if (scene_idx == 0 && ((c >= '5' && c <= '9') || c == '0')) {
+                    static const double lm_pos[6][6] = {
+                        {0.0, 1.75, -42.0, 0.0, 0.16, 0.0},
+                        {23.8, 1.75, 128.0, 0.0, 0.08, 0.0},
+                        {-150.0, 1.75, -276.0, 0.0, 0.08, 0.0},
+                        {315.0, 2.2, -180.0, -1.57, 0.06, 0.0},
+                        {-174.2, 3.0, 585.0, 0.0, 0.14, 0.0},
+                        {0.0, 95.0, -180.0, 0.0, -0.38, 1.0},
+                    };
+                    int idx_lm = (c == '0') ? 5 : (c - '5');
+                    view.target = (TtyVertex){lm_pos[idx_lm][0], lm_pos[idx_lm][1], lm_pos[idx_lm][2]};
+                    view.yaw = lm_pos[idx_lm][3]; view.pitch = lm_pos[idx_lm][4];
+                    vel_x = vel_y = vel_z = 0.0;
+                    flying = (int)lm_pos[idx_lm][5]; on_ground = !flying; jumps_used = flying ? 3 : 0;
+                    hist.prev_width = 0;
+                }
+                else if (c == 'u' || c == 'U') weather_mode = (weather_mode >= 4) ? -1 : (weather_mode + 1);
+                else if (c == 'p' || c == 'P') { palette = (palette + 1) % 6; sent_w = 0; }
+                else if (c == 'm' || c == 'M') { map_open = !map_open; sent_w = 0; }
+                else if (c == 'o' || c == 'O') gi_on = !gi_on;
+                else if (c == 't' || c == 'T') { taa_on = !taa_on; hist.prev_width = 0; }
+                else if (c == 'g' || c == 'G') atmo_on = !atmo_on;
+                else if (c == 'v' || c == 'V') {
+                    present_mode = present_mode == TTY_PRESENT_HYBRID_2X ? TTY_PRESENT_PURE_ASCII
+                                 : present_mode == TTY_PRESENT_PURE_ASCII ? TTY_PRESENT_PIXELS_2X
+                                 : TTY_PRESENT_HYBRID_2X;
+                    hist.prev_width = 0; sent_w = 0;
+                }
             }
         }
-        if (quit) break;
+        if (n < 0 || quit) break;
 
         const double hold = 0.14;
-        int w_on = (now - t_w) < hold, s_on = (now - t_s) < hold;
-        int a_on = (now - t_a) < hold, d_on = (now - t_d) < hold;
-        int up_on = (now - t_up) < hold, dn_on = (now - t_dn) < hold;
-        int yl_on = (now - t_yl) < hold, yr_on = (now - t_yr) < hold;
-        int pu_on = (now - t_pu) < hold, pd_on = (now - t_pd) < hold;
+        int w_on = kitty_kbd ? k_w : ((now - t_w) < hold);
+        int s_on = kitty_kbd ? k_s : ((now - t_s) < hold);
+        int a_on = kitty_kbd ? k_a : ((now - t_a) < hold);
+        int d_on = kitty_kbd ? k_d : ((now - t_d) < hold);
+        int up_on = kitty_kbd ? k_up : ((now - t_up) < hold);
+        int dn_on = kitty_kbd ? k_dn : ((now - t_dn) < hold);
+        int yl_on = kitty_kbd ? k_yl : ((now - t_yl) < hold);
+        int yr_on = kitty_kbd ? k_yr : ((now - t_yr) < hold);
+        int pu_on = kitty_kbd ? k_pu : ((now - t_pu) < hold);
+        int pd_on = kitty_kbd ? k_pd : ((now - t_pd) < hold);
+
+        if (w_on && !prev_w) {
+            if (now - last_w_tap < 0.28) sprinting = 1;
+            last_w_tap = now;
+        }
         if (!w_on) sprinting = 0;
+        prev_w = w_on;
+
+        if (up_on && !prev_space && !flying) {
+            if (on_ground) { vel_y = 6.2; on_ground = 0; jumps_used = 1; }
+            else if (jumps_used == 1) { vel_y = 5.8; jumps_used = 2; }
+            else { flying = 1; vel_y = 0.0; jumps_used = 3; }
+        }
+        prev_space = up_on;
+        if (w_on || s_on || a_on || d_on || up_on || dn_on || yl_on || yr_on || pu_on || pd_on) {
+            active_until = now + 0.25;
+        }
 
         view.yaw += (double)(yl_on - yr_on) * dt * 1.9;
         view.pitch += (double)(pu_on - pd_on) * dt * 1.6;
@@ -954,14 +1010,16 @@ static void *client_thread(void *arg) {
 
         if (channel_write_all(st.channel, out_buf, pos) != 0) break;
 
-        double target_dt = (now < active_until) ? (1.0 / 30.0) : (1.0 / 4.0);
+        /* Event-driven poll wakeup: wakes in <0.1ms on any incoming key/mouse packet
+           instead of sleeping blindly! Runs at smooth 60 FPS while moving, 5 FPS idle. */
+        double target_dt = (now < active_until) ? (1.0 / 60.0) : (1.0 / 5.0);
         double spent = mono_sec() - now;
         int wait_ms = (int)((target_dt - spent) * 1000.0);
-        if (wait_ms < 4) wait_ms = 4;
-        sleep_ms(wait_ms);
+        if (wait_ms < 1) wait_ms = 1;
+        (void)ssh_event_dopoll(ev, wait_ms);
     }
 
-    const char *exit_seq = "\033[0m\033[?1002l\033[?1006l\033[?25h\033[?1049l";
+    const char *exit_seq = "\033[0m\033[<u\033[?1002l\033[?1006l\033[?25h\033[?1049l";
     (void)channel_write_all(st.channel, exit_seq, strlen(exit_seq));
 
     release_player_slot(slot);
