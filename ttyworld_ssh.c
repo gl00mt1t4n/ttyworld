@@ -44,8 +44,25 @@ enum {
     MAX_H = 54,
     MAX_CELLS = MAX_W * MAX_H,
     MAX_SUB = MAX_CELLS * TTY_SUB_X * TTY_SUB_Y,
-    MAP_W = 28,
-    MAP_H = 14,
+    MAP_W = 36,
+    MAP_H = 18,
+};
+
+typedef struct {
+    char key;
+    const char *name;
+    double lx, lz;            /* Landmark pin world position */
+    double tx, ty, tz;        /* Safe open-air teleport position */
+    double yaw, pitch;
+} PurdueLandmark;
+
+static const PurdueLandmark k_landmarks[6] = {
+    {'5', "Bell Tower",      0.0,    0.0,    0.0,   1.75,  -42.0,  0.0,  0.16},
+    {'6', "Eng Fountain",   23.8,  150.2,   23.8,   1.75,  125.0,  0.0,  0.08},
+    {'7', "Armstrong Arch", 18.0,  368.0,   18.0,   1.75,  388.0,  3.14, 0.10},
+    {'8', "PMU Arch",      248.0, -315.0,  248.0,   1.75, -342.0,  0.0,  0.10},
+    {'9', "3rd Street",   -310.0,    1.5, -310.0,   1.75,    1.5,  1.57, 0.04},
+    {'0', "Chauncey",      604.0, -395.0,  604.0,   1.75, -395.0,  3.14, 0.08},
 };
 
 typedef struct {
@@ -520,6 +537,9 @@ static void *client_thread(void *arg) {
     int k_yl = 0, k_yr = 0, k_pu = 0, k_pd = 0;
     int kitty_kbd = 0;
     int mouse_down = 0, last_mx = 0, last_my = 0;
+    char toast[48] = "";
+    double toast_until = 0.0;
+    int map_ox = 2, map_oy = 2;
 
     TtyTemporalHistory hist = {
         .prev_glyphs = prev_g, .prev_depth = prev_d,
@@ -527,8 +547,6 @@ static void *client_thread(void *arg) {
     };
 
     static const char *const weather_names[5] = {"Clear", "Cloudy", "Rain", "Storm", "Snow"};
-    static const char *const mode_names[4] = {"Classic", "Hybrid2x", "Pixels2x", "PureASCII"};
-    static const char *const pal_names[6] = {"Full", "Sandstone", "Moonlit", "AmberCRT", "Blueprint", "PICO-8"};
 
     double t_start = mono_sec();
     double last_t = t_start;
@@ -568,7 +586,23 @@ static void *client_thread(void *arg) {
                     if (j < n && kbuf[j] == ';') ++j;
                     while (j < n && kbuf[j] >= '0' && kbuf[j] <= '9') my = my * 10 + (kbuf[j++] - '0');
                     if (j < n && (kbuf[j] == 'M' || kbuf[j] == 'm')) {
-                        if (kbuf[j] == 'M' && (btn & 3) == 0) {
+                        if (kbuf[j] == 'M' && (btn & 3) == 2 && map_open) {
+                            /* Right-click on the M map -> Instant Teleport to clicked (x, z)! */
+                            int rx = (mx - 1) - map_ox;
+                            int ry = (my - 1) - map_oy;
+                            if (rx >= 0 && rx < MAP_W && ry >= 0 && ry < MAP_H) {
+                                double wx = (sc->map_cx - sc->map_half) + ((rx + 0.5) / (double)MAP_W) * (2.0 * sc->map_half);
+                                double wz = (sc->map_cz - sc->map_half) + (((MAP_H - 1 - ry) + 0.5) / (double)MAP_H) * (2.0 * sc->map_half);
+                                view.target.x = wx;
+                                view.target.z = wz;
+                                if (!flying) { view.target.y = floor_y; on_ground = 1; jumps_used = 0; }
+                                vel_x = vel_y = vel_z = 0.0;
+                                map_open = 0;
+                                hist.prev_width = 0; sent_w = 0;
+                                snprintf(toast, sizeof toast, "TP (%.0f, %.0f)", wx, wz);
+                                toast_until = now + 2.5;
+                            }
+                        } else if (kbuf[j] == 'M' && (btn & 3) == 0 && !map_open) {
                             if (mouse_down) {
                                 view.yaw -= (mx - last_mx) * 0.032;
                                 view.pitch -= (my - last_my) * 0.042;
@@ -622,21 +656,16 @@ static void *client_thread(void *arg) {
                                 else if (ch == '2') preset = 1;
                                 else if (ch == '3') preset = 2;
                                 else if (ch == '4') preset = 3;
-                                else if (scene_idx == 0 && ((ch >= '5' && ch <= '9') || ch == '0')) {
-                                    static const double lm_k[6][6] = {
-                                        {0.0, 1.75, -42.0, 0.0, 0.16, 0.0},
-                                        {23.8, 1.75, 128.0, 0.0, 0.08, 0.0},
-                                        {-150.0, 1.75, -276.0, 0.0, 0.08, 0.0},
-                                        {315.0, 2.2, -180.0, -1.57, 0.06, 0.0},
-                                        {-174.2, 3.0, 585.0, 0.0, 0.14, 0.0},
-                                        {0.0, 95.0, -180.0, 0.0, -0.38, 1.0},
-                                    };
+                                else if ((ch >= '5' && ch <= '9') || ch == '0') {
                                     int idx_lm = (ch == '0') ? 5 : (ch - '5');
-                                    view.target = (TtyVertex){lm_k[idx_lm][0], lm_k[idx_lm][1], lm_k[idx_lm][2]};
-                                    view.yaw = lm_k[idx_lm][3]; view.pitch = lm_k[idx_lm][4];
+                                    const PurdueLandmark *lm = &k_landmarks[idx_lm];
+                                    view.target = (TtyVertex){lm->tx, lm->ty, lm->tz};
+                                    view.yaw = lm->yaw; view.pitch = lm->pitch;
                                     vel_x = vel_y = vel_z = 0.0;
-                                    flying = (int)lm_k[idx_lm][5]; on_ground = !flying; jumps_used = flying ? 3 : 0;
-                                    hist.prev_width = 0;
+                                    flying = 0; on_ground = 1; jumps_used = 0;
+                                    map_open = 0; hist.prev_width = 0; sent_w = 0;
+                                    snprintf(toast, sizeof toast, "WARP -> %s", lm->name);
+                                    toast_until = now + 2.5;
                                 }
                                 else if (ch == 'u') weather_mode = (weather_mode >= 4) ? -1 : (weather_mode + 1);
                                 else if (ch == 'p') { palette = (palette + 1) % 6; sent_w = 0; }
@@ -671,21 +700,16 @@ static void *client_thread(void *arg) {
                 else if (c == '2') preset = 1;
                 else if (c == '3') preset = 2;
                 else if (c == '4') preset = 3;
-                else if (scene_idx == 0 && ((c >= '5' && c <= '9') || c == '0')) {
-                    static const double lm_pos[6][6] = {
-                        {0.0, 1.75, -42.0, 0.0, 0.16, 0.0},
-                        {23.8, 1.75, 128.0, 0.0, 0.08, 0.0},
-                        {-150.0, 1.75, -276.0, 0.0, 0.08, 0.0},
-                        {315.0, 2.2, -180.0, -1.57, 0.06, 0.0},
-                        {-174.2, 3.0, 585.0, 0.0, 0.14, 0.0},
-                        {0.0, 95.0, -180.0, 0.0, -0.38, 1.0},
-                    };
+                else if ((c >= '5' && c <= '9') || c == '0') {
                     int idx_lm = (c == '0') ? 5 : (c - '5');
-                    view.target = (TtyVertex){lm_pos[idx_lm][0], lm_pos[idx_lm][1], lm_pos[idx_lm][2]};
-                    view.yaw = lm_pos[idx_lm][3]; view.pitch = lm_pos[idx_lm][4];
+                    const PurdueLandmark *lm = &k_landmarks[idx_lm];
+                    view.target = (TtyVertex){lm->tx, lm->ty, lm->tz};
+                    view.yaw = lm->yaw; view.pitch = lm->pitch;
                     vel_x = vel_y = vel_z = 0.0;
-                    flying = (int)lm_pos[idx_lm][5]; on_ground = !flying; jumps_used = flying ? 3 : 0;
-                    hist.prev_width = 0;
+                    flying = 0; on_ground = 1; jumps_used = 0;
+                    map_open = 0; hist.prev_width = 0; sent_w = 0;
+                    snprintf(toast, sizeof toast, "WARP -> %s", lm->name);
+                    toast_until = now + 2.5;
                 }
                 else if (c == 'u' || c == 'U') weather_mode = (weather_mode >= 4) ? -1 : (weather_mode + 1);
                 else if (c == 'p' || c == 'P') { palette = (palette + 1) % 6; sent_w = 0; }
@@ -813,16 +837,16 @@ static void *client_thread(void *arg) {
         TtyLights lights = {.sun = sky.sun_dir, .ambient = sky.ambient, .direct = sky.direct};
         TtyPointLight lanterns[4];
         if (sky.lamp_scale > 0.05) {
-            double s_rad = sc->extent * 0.28;
-            if (s_rad < 0.8) s_rad = 0.8;
-            if (s_rad > 5.0) s_rad = 5.0;
+            /* Dynamic campus streetlamps: snap 4 warm amber pools to the 28m lamp grid around the player! */
+            double gx = floor(view.target.x / 28.0) * 28.0 + 14.0;
+            double gz = floor(view.target.z / 28.0) * 28.0 + 14.0;
             double lp = sky.lamp_scale;
-            lanterns[0] = (TtyPointLight){{-s_rad, 0.5, -s_rad}, 4.2 * lp, {255, 172, 68}};
-            lanterns[1] = (TtyPointLight){{ s_rad, 0.5, -s_rad}, 4.2 * lp, {255, 172, 68}};
-            lanterns[2] = (TtyPointLight){{-s_rad, 0.7,  s_rad * 0.5}, 3.6 * lp, {255, 162, 62}};
-            lanterns[3] = (TtyPointLight){{ s_rad, 0.7,  s_rad * 0.5}, 3.6 * lp, {255, 162, 62}};
-            lights.lamp = (TtyVertex){0, 1.1, -0.6};
-            lights.lamp_power = 4.0 * lp;
+            lanterns[0] = (TtyPointLight){{gx - 14.0, 4.2, gz - 14.0}, 22.0 * lp, {255, 184, 84}};
+            lanterns[1] = (TtyPointLight){{gx + 14.0, 4.2, gz - 14.0}, 22.0 * lp, {255, 184, 84}};
+            lanterns[2] = (TtyPointLight){{gx - 14.0, 4.2, gz + 14.0}, 22.0 * lp, {255, 174, 76}};
+            lanterns[3] = (TtyPointLight){{gx + 14.0, 4.2, gz + 14.0}, 22.0 * lp, {255, 174, 76}};
+            lights.lamp = (TtyVertex){view.target.x, view.target.y + 1.5, view.target.z};
+            lights.lamp_power = 4.5 * lp;
             lights.extra_lamps = lanterns;
             lights.extra_lamp_count = 4;
         }
@@ -887,52 +911,117 @@ static void *client_thread(void *arg) {
             tty_temporal(frame, view, fg, !is_pure ? bg : NULL, &hist, &topts);
         }
 
-        /* Multiplayer ASCII minimap overlay (shows you as red '@' and other players as cyan '@') */
-        if (map_open && cols > MAP_W + 4 && rows > MAP_H + 3) {
-            int ox = cols - MAP_W - 2, oy = 1;
+        /* Interactive M Overlay: Clickable Campus Map (RMB = Teleport!) + Controls & Landmarks Guide */
+        if (map_open && cols >= MAP_W + 4 && rows >= MAP_H + 4) {
+            int show_help = (cols >= MAP_W + 38);
+            int total_w = show_help ? (MAP_W + 35) : (MAP_W + 2);
+            int box_x = (cols - total_w) / 2;
+            int box_y = (rows - (MAP_H + 2)) / 2;
+            if (box_x < 1) box_x = 1;
+            if (box_y < 1) box_y = 1;
+            map_ox = box_x + 1;
+            map_oy = box_y + 1;
+
             int pmx = (int)(((view.target.x - (sc->map_cx - sc->map_half)) / (2.0 * sc->map_half)) * (double)MAP_W);
             int pmz = MAP_H - 1 - (int)(((view.target.z - (sc->map_cz - sc->map_half)) / (2.0 * sc->map_half)) * (double)MAP_H);
             if (pmx < 0) pmx = 0;
             if (pmx >= MAP_W) pmx = MAP_W - 1;
             if (pmz < 0) pmz = 0;
             if (pmz >= MAP_H) pmz = MAP_H - 1;
-            for (int my = -1; my <= MAP_H; ++my) {
-                for (int mx = -1; mx <= MAP_W; ++mx) {
-                    size_t idx = (size_t)(oy + my) * (size_t)cols + (size_t)(ox + mx);
-                    if (my == -1 || my == MAP_H || mx == -1 || mx == MAP_W) {
-                        glyphs[idx] = (my == -1 && mx == MAP_W / 2) ? 'N'
-                                    : ((my == -1 || my == MAP_H) ? '-' : '|');
-                        fg[idx] = (my == -1 && mx == MAP_W / 2) ? (TtyRGB){255, 212, 120} : (TtyRGB){120, 150, 195};
-                        bg[idx] = (TtyRGB){12, 16, 26};
-                    } else if (mx == pmx && my == pmz) {
-                        glyphs[idx] = '@';
-                        fg[idx] = (TtyRGB){255, 80, 96};
-                        bg[idx] = (TtyRGB){16, 22, 34};
+
+            const TtyRGB bg_ui = {12, 12, 11};
+            const TtyRGB fg_br = {132, 128, 118};
+            const TtyRGB fg_hi = {229, 169, 60};
+            const TtyRGB fg_tx = {232, 228, 216};
+
+            /* Draw outer frame & map interior */
+            for (int by = 0; by < MAP_H + 2; ++by) {
+                for (int bx = 0; bx < total_w; ++bx) {
+                    size_t idx = (size_t)(box_y + by) * (size_t)cols + (size_t)(box_x + bx);
+                    int is_edge = (by == 0 || by == MAP_H + 1 || bx == 0 || bx == total_w - 1 || (show_help && bx == MAP_W + 1));
+                    if (is_edge) {
+                        glyphs[idx] = (by == 0 || by == MAP_H + 1) ? '-' : '|';
+                        fg[idx] = fg_br;
+                        bg[idx] = bg_ui;
+                    } else if (bx >= 1 && bx <= MAP_W) {
+                        int mx = bx - 1, my = by - 1;
+                        if (mx == pmx && my == pmz) {
+                            glyphs[idx] = '@';
+                            fg[idx] = (TtyRGB){229, 91, 60};
+                            bg[idx] = bg_ui;
+                        } else {
+                            size_t mi = (size_t)my * MAP_W + (size_t)mx;
+                            unsigned char lv = sc->map_lvl[mi];
+                            glyphs[idx] = sc->map_cells[mi];
+                            fg[idx] = lv == 3 ? fg_hi : (lv == 2 ? (TtyRGB){186, 162, 130} : (TtyRGB){72, 108, 76});
+                            bg[idx] = bg_ui;
+                        }
                     } else {
-                        size_t mi = (size_t)my * MAP_W + (size_t)mx;
-                        unsigned char lv = sc->map_lvl[mi];
-                        glyphs[idx] = sc->map_cells[mi];
-                        fg[idx] = lv == 3 ? (TtyRGB){244, 198, 120}
-                                : lv == 2 ? (TtyRGB){178, 134, 98}
-                                          : (TtyRGB){72, 118, 82};
-                        bg[idx] = (TtyRGB){12, 16, 26};
+                        glyphs[idx] = ' ';
+                        fg[idx] = fg_tx;
+                        bg[idx] = bg_ui;
                     }
                 }
             }
-            /* Draw other connected players in the same scene as bright cyan '@' */
+            /* Landmark numbered pins (5..9, 0) on the map */
+            for (int li = 0; li < 6; ++li) {
+                int lmx = (int)(((k_landmarks[li].lx - (sc->map_cx - sc->map_half)) / (2.0 * sc->map_half)) * (double)MAP_W);
+                int lmz = MAP_H - 1 - (int)(((k_landmarks[li].lz - (sc->map_cz - sc->map_half)) / (2.0 * sc->map_half)) * (double)MAP_H);
+                if (lmx >= 0 && lmx < MAP_W && lmz >= 0 && lmz < MAP_H) {
+                    size_t pidx = (size_t)(map_oy + lmz) * (size_t)cols + (size_t)(map_ox + lmx);
+                    glyphs[pidx] = k_landmarks[li].key;
+                    fg[pidx] = bg_ui;
+                    bg[pidx] = fg_hi;
+                }
+            }
+            /* Other connected multiplayer players as cyan '@' */
             pthread_mutex_lock(&g_player_mu);
             for (int pi = 0; pi < MAX_PLAYERS; ++pi) {
                 if (pi == slot || !g_players[pi].active || g_players[pi].scene_idx != scene_idx) continue;
                 int omx = (int)(((g_players[pi].x - (sc->map_cx - sc->map_half)) / (2.0 * sc->map_half)) * (double)MAP_W);
                 int omz = MAP_H - 1 - (int)(((g_players[pi].z - (sc->map_cz - sc->map_half)) / (2.0 * sc->map_half)) * (double)MAP_H);
                 if (omx >= 0 && omx < MAP_W && omz >= 0 && omz < MAP_H) {
-                    size_t oidx = (size_t)(oy + omz) * (size_t)cols + (size_t)(ox + omx);
+                    size_t oidx = (size_t)(map_oy + omz) * (size_t)cols + (size_t)(map_ox + omx);
                     glyphs[oidx] = '@';
                     fg[oidx] = (TtyRGB){92, 242, 255};
-                    bg[oidx] = (TtyRGB){16, 28, 44};
+                    bg[oidx] = (TtyRGB){18, 28, 42};
                 }
             }
             pthread_mutex_unlock(&g_player_mu);
+
+            /* Right-side Controls & Landmarks Guide */
+            if (show_help) {
+                static const char *const help_lines[18] = {
+                    " TTYPURDUE // MAP & CONTROLS ",
+                    " RMB on map : TELEPORT HERE  ",
+                    " --------------------------- ",
+                    " [5] Bell Tower              ",
+                    " [6] Engineering Fountain    ",
+                    " [7] Purdue Arch (Armstrong) ",
+                    " [8] PMU & Union Arch        ",
+                    " [9] 3rd Street Mall         ",
+                    " [0] Chauncey Village        ",
+                    " --------------------------- ",
+                    " WASD   Walk    2xW  Sprint  ",
+                    " SPCx3  Fly     C/F  Dn/Land ",
+                    " Drag/Arrows/IJKL    Look    ",
+                    " 1-4    Day/Sunset/Night/120x",
+                    " U      Weather (Rain/Snow)  ",
+                    " V      Mode    O  Neural GI ",
+                    " P      Palette M  Close Map ",
+                    " Q      Quit                 ",
+                };
+                int hx0 = box_x + MAP_W + 2;
+                for (int r = 0; r < 18 && r < MAP_H; ++r) {
+                    const char *line = help_lines[r];
+                    for (int c = 0; line[c] && hx0 + c < box_x + total_w - 1; ++c) {
+                        size_t hidx = (size_t)(map_oy + r) * (size_t)cols + (size_t)(hx0 + c);
+                        glyphs[hidx] = line[c];
+                        fg[hidx] = (r == 0 || r == 1 || (r >= 3 && r <= 8 && c <= 4)) ? fg_hi : fg_tx;
+                        bg[hidx] = bg_ui;
+                    }
+                }
+            }
         }
 
         /* Dirty-cell ANSI diff + Step-8 RGB quantization + Tolerance + Synchronized Output.
@@ -1002,11 +1091,23 @@ static void *client_thread(void *arg) {
         int clk_h12 = (clk_h % 12) ? (clk_h % 12) : 12;
         const char *ampm = clk_h >= 12 ? "PM" : "AM";
         int online = count_online_players();
+        /* Find nearest Purdue landmark for live compass status */
+        int near_i = 0;
+        double near_d = 1e9;
+        for (int li = 0; li < 6; ++li) {
+            double ld = hypot(view.target.x - k_landmarks[li].lx, view.target.z - k_landmarks[li].lz);
+            if (ld < near_d) { near_d = ld; near_i = li; }
+        }
+        char loc_buf[64];
+        if (now < toast_until && toast[0]) {
+            snprintf(loc_buf, sizeof loc_buf, "%s", toast);
+        } else {
+            snprintf(loc_buf, sizeof loc_buf, "%s %.0fm", k_landmarks[near_i].name, near_d);
+        }
         pos += (size_t)snprintf(
             out_buf + pos, out_cap - pos,
-            "\033[%d;1H\033[0m\033[K\033[7m ttypurdue \033[0m %d online | %02d:%02d%s %s | %s | %.0ffps | %s | WASD+Space(3=fly) 5-9/0:jump M:map O:GI U:wx V:mode Q:quit\033[?2026l",
-            rows + 1, online, clk_h12, clk_m, ampm, weather_names[sky.weather],
-            mode_names[present_mode], fps, pal_names[palette]);
+            "\033[%d;1H\033[0m\033[K\033[7m ttypurdue \033[0m %s | %d online | %02d:%02d%s %s | %.0ffps | M:Map+Help 5:Bell 6:Fntn 7:ArmArch 8:PMU 9:3rdSt 0:Chncy Q:Quit\033[?2026l",
+            rows + 1, loc_buf, online, clk_h12, clk_m, ampm, weather_names[sky.weather], fps);
 
         if (channel_write_all(st.channel, out_buf, pos) != 0) break;
 

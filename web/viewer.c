@@ -202,12 +202,24 @@ EXPORT(render_shaped) void render_shaped(int cols, int rows, double aspect,
         sun_x = lights.sun.x; sun_y = lights.sun.y; sun_z = lights.sun.z;
     } else if (sky.lamp_scale > 0.05) {
         double lp = sky.lamp_scale;
-        lanterns[0] = (TtyPointLight){{-s_rad, 0.5, -s_rad}, 4.2 * lp * flick0, {255, 172, 68}};
-        lanterns[1] = (TtyPointLight){{ s_rad, 0.5, -s_rad}, 4.2 * lp * flick1, {255, 172, 68}};
-        lanterns[2] = (TtyPointLight){{-s_rad, 0.7,  s_rad * 0.5}, 3.6 * lp * flick1, {255, 162, 62}};
-        lanterns[3] = (TtyPointLight){{ s_rad, 0.7,  s_rad * 0.5}, 3.6 * lp * flick0, {255, 162, 62}};
-        lights.lamp = (TtyVertex){0.0, 1.1, -0.6};
-        lights.lamp_power = 4.0 * lp;
+        if (model_extent[active] > 80.0) {
+            /* Dynamic 28m campus streetlamp grid around player position */
+            double gx = floor(x / 28.0) * 28.0 + 14.0;
+            double gz = floor(z / 28.0) * 28.0 + 14.0;
+            lanterns[0] = (TtyPointLight){{gx - 14.0, 4.2, gz - 14.0}, 22.0 * lp * flick0, {255, 184, 84}};
+            lanterns[1] = (TtyPointLight){{gx + 14.0, 4.2, gz - 14.0}, 22.0 * lp * flick1, {255, 184, 84}};
+            lanterns[2] = (TtyPointLight){{gx - 14.0, 4.2, gz + 14.0}, 22.0 * lp * flick1, {255, 174, 76}};
+            lanterns[3] = (TtyPointLight){{gx + 14.0, 4.2, gz + 14.0}, 22.0 * lp * flick0, {255, 174, 76}};
+            lights.lamp = (TtyVertex){x, y + 1.5, z};
+            lights.lamp_power = 4.5 * lp;
+        } else {
+            lanterns[0] = (TtyPointLight){{-s_rad, 0.5, -s_rad}, 4.2 * lp * flick0, {255, 172, 68}};
+            lanterns[1] = (TtyPointLight){{ s_rad, 0.5, -s_rad}, 4.2 * lp * flick1, {255, 172, 68}};
+            lanterns[2] = (TtyPointLight){{-s_rad, 0.7,  s_rad * 0.5}, 3.6 * lp * flick1, {255, 162, 62}};
+            lanterns[3] = (TtyPointLight){{ s_rad, 0.7,  s_rad * 0.5}, 3.6 * lp * flick0, {255, 162, 62}};
+            lights.lamp = (TtyVertex){0.0, 1.1, -0.6};
+            lights.lamp_power = 4.0 * lp;
+        }
         lights.extra_lamps = lanterns;
         lights.extra_lamp_count = 4;
     }

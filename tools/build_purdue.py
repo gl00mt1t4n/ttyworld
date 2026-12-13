@@ -599,6 +599,52 @@ def add_tree(mb: MeshBuilder, x: float, z: float, seed: int) -> None:
     mb.add_cylinder(fmat, x, h * 0.74, z, r * 0.72, 0.12, h, segs=5, cap_top=False)
 
 
+def build_purdue_arch(mb: MeshBuilder, cx: float, cz: float, modern: bool = True) -> None:
+    """Sculpted Purdue Gateway Arch (Armstrong Hall & Purdue Memorial Union)."""
+    brick = "stone_rgb_8e4838"
+    lime = "stone_rgb_e2d7c2"
+    gold = "stone_rgb_e6ba48"
+    steel = "stone_rgb_565c66"
+    lamp = "glass_rgb_ffdc84"
+
+    # Stepped limestone plaza plinth on both sides of the walkway
+    for sx in (-1, 1):
+        px = cx + sx * 5.6
+        mb.add_box(lime, px - 1.6, 0.0, cz - 1.6, px + 1.6, 0.65, cz + 1.6)
+        mb.add_box(brick, px - 1.25, 0.65, cz - 1.25, px + 1.25, 6.4, cz + 1.25)
+        mb.add_box(lime, px - 1.45, 6.2, cz - 1.45, px + 1.45, 7.0, cz + 1.45)
+        # Purdue Gold crest + warm glowing lantern cap on each pier
+        mb.add_box(gold, px - 0.55, 3.6, cz - 1.32, px + 0.55, 4.7, cz + 1.32)
+        mb.add_box(lamp, px - 0.42, 7.0, cz - 0.42, px + 0.42, 7.75, cz + 0.42)
+
+    # Sweeping segmented parabolic arch spanning x = -5.6 .. +5.6 (rising to y = 13.0m)
+    segs = 14
+    arch_mat = steel if modern else lime
+    trim_mat = gold if modern else brick
+    for i in range(segs):
+        t0 = -1.0 + 2.0 * (i / segs)
+        t1 = -1.0 + 2.0 * ((i + 1) / segs)
+        x0, x1 = cx + t0 * 5.6, cx + t1 * 5.6
+        y0 = 6.6 + 6.2 * (1.0 - t0 * t0)
+        y1 = 6.6 + 6.2 * (1.0 - t1 * t1)
+        thick = 0.95 if not modern else 0.72
+        # Main arch rib segment
+        v0 = mb.add_v(x0, y0, cz - 0.85)
+        v1 = mb.add_v(x1, y1, cz - 0.85)
+        v2 = mb.add_v(x1, y1 + thick, cz - 0.85)
+        v3 = mb.add_v(x0, y0 + thick, cz - 0.85)
+        v4 = mb.add_v(x0, y0, cz + 0.85)
+        v5 = mb.add_v(x1, y1, cz + 0.85)
+        v6 = mb.add_v(x1, y1 + thick, cz + 0.85)
+        v7 = mb.add_v(x0, y0 + thick, cz + 0.85)
+        mb.add_quad(arch_mat, v0, v1, v2, v3)
+        mb.add_quad(arch_mat, v5, v4, v7, v6)
+        mb.add_quad(trim_mat, v3, v2, v6, v7)
+        mb.add_quad(lime, v4, v5, v1, v0)
+    # Central Purdue Gold keystone / banner emblem at crown
+    mb.add_box(gold, cx - 1.6, 12.2, cz - 0.96, cx + 1.6, 13.6, cz + 0.96)
+
+
 def add_streetlamp(mb: MeshBuilder, x: float, z: float) -> None:
     """Purdue cast-iron campus lamp post with warm glowing globe (tagged _lod_)."""
     iron = "stone_rgb_2a2c32_lod_"
@@ -755,6 +801,10 @@ def main() -> int:
             print(f"Landmark Fountain ({tags.get('name', 'Fountain')}): ({cx:.1f}, {cz:.1f})")
         build_fountain(mb, cx, cz, major=("engineering" in name))
         f_count += 1
+
+    # 5a. Sculpted Purdue Arches (Armstrong Hall Gateway Arch & PMU Gateway Arch)
+    build_purdue_arch(mb, 18.0, 368.0, modern=True)    # Gateway to the Future (by Armstrong Hall)
+    build_purdue_arch(mb, 248.0, -315.0, modern=False) # Purdue Memorial Union Grand Arch
 
     # 5b. Glowing Campus Streetlamps along Memorial Mall, Engineering Mall & Chauncey Hill
     lamp_cells: set[tuple[int, int]] = set()
