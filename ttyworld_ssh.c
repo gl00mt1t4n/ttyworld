@@ -797,6 +797,13 @@ static void *client_thread(void *arg) {
                 if (dy > 0.0 && np.y < prev_y + dy - 1e-4) vel_y = 0.0;
                 else if (fabs(np.y - floor_y) > 1e-4) on_ground = 0;
             }
+            /* Keep player inside world map bounds (and cap flight ceiling at 180m) */
+            double b_pad = sc->map_half * 0.94;
+            if (np.x < sc->map_cx - b_pad) { np.x = sc->map_cx - b_pad; vel_x = 0.0; }
+            else if (np.x > sc->map_cx + b_pad) { np.x = sc->map_cx + b_pad; vel_x = 0.0; }
+            if (np.z < sc->map_cz - b_pad) { np.z = sc->map_cz - b_pad; vel_z = 0.0; }
+            else if (np.z > sc->map_cz + b_pad) { np.z = sc->map_cz + b_pad; vel_z = 0.0; }
+            if (np.y > 180.0) { np.y = 180.0; if (vel_y > 0.0) vel_y = 0.0; }
             view.target = np;
             active_until = now + 0.2;
         }

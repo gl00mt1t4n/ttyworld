@@ -459,6 +459,14 @@ function draw(time) {
           }
         }
         camera.y = ny;
+        if (mapBounds) {
+          const bPad = mapBounds.half * 0.94;
+          if (camera.x < mapBounds.cx - bPad) { camera.x = mapBounds.cx - bPad; velX = 0; }
+          else if (camera.x > mapBounds.cx + bPad) { camera.x = mapBounds.cx + bPad; velX = 0; }
+          if (camera.z < mapBounds.cz - bPad) { camera.z = mapBounds.cz - bPad; velZ = 0; }
+          else if (camera.z > mapBounds.cz + bPad) { camera.z = mapBounds.cz + bPad; velZ = 0; }
+        }
+        if (camera.y > 180.0) { camera.y = 180.0; if (velY > 0) velY = 0; }
       }
     }
     currentTime = time;
