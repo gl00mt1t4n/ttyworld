@@ -600,49 +600,128 @@ def add_tree(mb: MeshBuilder, x: float, z: float, seed: int) -> None:
 
 
 def build_purdue_arch(mb: MeshBuilder, cx: float, cz: float, modern: bool = True) -> None:
-    """Sculpted Purdue Gateway Arch (Armstrong Hall & Purdue Memorial Union)."""
+    """1-to-1 Sculpted Purdue Gateway Arch (Armstrong Stadium Mall & PMU Terrace)."""
     brick = "stone_rgb_8e4838"
+    paver = "stone_rgb_9c5646"
     lime = "stone_rgb_e2d7c2"
     gold = "stone_rgb_e6ba48"
-    steel = "stone_rgb_565c66"
+    steel = "stone_rgb_626872"
     lamp = "glass_rgb_ffdc84"
 
-    # Stepped limestone plaza plinth on both sides of the walkway
-    for sx in (-1, 1):
-        px = cx + sx * 5.6
-        mb.add_box(lime, px - 1.6, 0.0, cz - 1.6, px + 1.6, 0.65, cz + 1.6)
-        mb.add_box(brick, px - 1.25, 0.65, cz - 1.25, px + 1.25, 6.4, cz + 1.25)
-        mb.add_box(lime, px - 1.45, 6.2, cz - 1.45, px + 1.45, 7.0, cz + 1.45)
-        # Purdue Gold crest + warm glowing lantern cap on each pier
-        mb.add_box(gold, px - 0.55, 3.6, cz - 1.32, px + 0.55, 4.7, cz + 1.32)
-        mb.add_box(lamp, px - 0.42, 7.0, cz - 0.42, px + 0.42, 7.75, cz + 0.42)
+    # Brick-paved circular plaza with limestone curb so the arch sits naturally on campus
+    mb.add_cylinder(lime, cx, 0.0, cz, 11.2, 11.2, 0.06, segs=20)
+    mb.add_cylinder(paver, cx, 0.06, cz, 10.6, 10.6, 0.09, segs=20)
 
-    # Sweeping segmented parabolic arch spanning x = -5.6 .. +5.6 (rising to y = 13.0m)
+    span = 6.2 if modern else 5.6
+    # Monumental brick & Indiana limestone side wing-walls + piers
+    for sx in (-1, 1):
+        px = cx + sx * span
+        # Low curved/stepped brick wing wall extending outward
+        wx0 = min(px, px + sx * 3.8)
+        wx1 = max(px, px + sx * 3.8)
+        mb.add_box(brick, wx0, 0.09, cz - 0.55, wx1, 1.35, cz + 0.55)
+        mb.add_box(lime, wx0 - 0.1, 1.35, cz - 0.65, wx1 + 0.1, 1.60, cz + 0.65)
+        # Main vertical pier
+        mb.add_box(lime, px - 1.35, 0.09, cz - 1.35, px + 1.35, 0.85, cz + 1.35)
+        mb.add_box(brick, px - 1.05, 0.85, cz - 1.05, px + 1.05, 5.8, cz + 1.05)
+        mb.add_box(lime, px - 1.25, 5.6, cz - 1.25, px + 1.25, 6.3, cz + 1.25)
+        mb.add_box(gold, px - 0.48, 3.2, cz - 1.12, px + 0.48, 4.2, cz + 1.12)
+        mb.add_box(lamp, px - 0.36, 6.3, cz - 0.36, px + 0.36, 7.0, cz + 0.36)
+
+    # Sweeping segmented parabolic arch
     segs = 14
     arch_mat = steel if modern else lime
     trim_mat = gold if modern else brick
     for i in range(segs):
         t0 = -1.0 + 2.0 * (i / segs)
         t1 = -1.0 + 2.0 * ((i + 1) / segs)
-        x0, x1 = cx + t0 * 5.6, cx + t1 * 5.6
-        y0 = 6.6 + 6.2 * (1.0 - t0 * t0)
-        y1 = 6.6 + 6.2 * (1.0 - t1 * t1)
-        thick = 0.95 if not modern else 0.72
-        # Main arch rib segment
-        v0 = mb.add_v(x0, y0, cz - 0.85)
-        v1 = mb.add_v(x1, y1, cz - 0.85)
-        v2 = mb.add_v(x1, y1 + thick, cz - 0.85)
-        v3 = mb.add_v(x0, y0 + thick, cz - 0.85)
-        v4 = mb.add_v(x0, y0, cz + 0.85)
-        v5 = mb.add_v(x1, y1, cz + 0.85)
-        v6 = mb.add_v(x1, y1 + thick, cz + 0.85)
-        v7 = mb.add_v(x0, y0 + thick, cz + 0.85)
+        x0, x1 = cx + t0 * span, cx + t1 * span
+        y0 = 5.9 + 5.2 * (1.0 - t0 * t0)
+        y1 = 5.9 + 5.2 * (1.0 - t1 * t1)
+        thick = 0.62 if modern else 0.88
+        v0 = mb.add_v(x0, y0, cz - 0.68)
+        v1 = mb.add_v(x1, y1, cz - 0.68)
+        v2 = mb.add_v(x1, y1 + thick, cz - 0.68)
+        v3 = mb.add_v(x0, y0 + thick, cz - 0.68)
+        v4 = mb.add_v(x0, y0, cz + 0.68)
+        v5 = mb.add_v(x1, y1, cz + 0.68)
+        v6 = mb.add_v(x1, y1 + thick, cz + 0.68)
+        v7 = mb.add_v(x0, y0 + thick, cz + 0.68)
         mb.add_quad(arch_mat, v0, v1, v2, v3)
         mb.add_quad(arch_mat, v5, v4, v7, v6)
         mb.add_quad(trim_mat, v3, v2, v6, v7)
         mb.add_quad(lime, v4, v5, v1, v0)
-    # Central Purdue Gold keystone / banner emblem at crown
-    mb.add_box(gold, cx - 1.6, 12.2, cz - 0.96, cx + 1.6, 13.6, cz + 0.96)
+    mb.add_box(gold, cx - 1.4, 10.6, cz - 0.78, cx + 1.4, 11.8, cz + 0.78)
+
+
+def add_bench(mb: MeshBuilder, x: float, z: float, rot_z: bool = False) -> None:
+    """Purdue wooden-slat campus bench with black cast-iron frame (tagged _lod_)."""
+    wood = "stone_rgb_8c5e3a_lod_"
+    iron = "stone_rgb_26282e_lod_"
+    if not rot_z:
+        mb.add_box(iron, x - 0.82, 0.0, z - 0.28, x - 0.72, 0.45, z + 0.28)
+        mb.add_box(iron, x + 0.72, 0.0, z - 0.28, x + 0.82, 0.45, z + 0.28)
+        mb.add_box(wood, x - 0.90, 0.42, z - 0.26, x + 0.90, 0.50, z + 0.26)
+        mb.add_box(wood, x - 0.90, 0.54, z + 0.20, x + 0.90, 0.90, z + 0.28)
+    else:
+        mb.add_box(iron, x - 0.28, 0.0, z - 0.82, x + 0.28, 0.45, z - 0.72)
+        mb.add_box(iron, x - 0.28, 0.0, z + 0.72, x + 0.28, 0.45, z + 0.82)
+        mb.add_box(wood, x - 0.26, 0.42, z - 0.90, x + 0.26, 0.50, z + 0.90)
+        mb.add_box(wood, x + 0.20, 0.54, z - 0.90, x + 0.28, 0.90, z + 0.90)
+
+
+def add_patio_table_set(mb: MeshBuilder, x: float, z: float, umbrella: bool = True) -> None:
+    """PMU outdoor terrace cafe table, 4 chairs, and Purdue gold/black umbrella (_lod_)."""
+    iron = "stone_rgb_2c2f36_lod_"
+    top = "stone_rgb_d6cbb8_lod_"
+    chair = "stone_rgb_8a4e38_lod_"
+    umb = "stone_rgb_d4a644_lod_"
+    # Table pedestal & tabletop
+    mb.add_cylinder(iron, x, 0.08, z, 0.14, 0.08, 0.78, segs=6, cap_top=False)
+    mb.add_cylinder(top, x, 0.76, z, 0.65, 0.65, 0.82, segs=8)
+    # 4 chairs around the table
+    for dx, dz in ((-0.88, 0.0), (0.88, 0.0), (0.0, -0.88), (0.0, 0.88)):
+        cx, cz = x + dx, z + dz
+        mb.add_box(iron, cx - 0.20, 0.08, cz - 0.20, cx + 0.20, 0.44, cz + 0.20)
+        mb.add_box(chair, cx - 0.22, 0.44, cz - 0.22, cx + 0.22, 0.50, cz + 0.22)
+        mb.add_box(chair, cx + (dx * 0.22) - 0.18, 0.50, cz + (dz * 0.22) - 0.18,
+                   cx + (dx * 0.22) + 0.18, 0.88, cz + (dz * 0.22) + 0.18)
+    if umbrella:
+        mb.add_cylinder(iron, x, 0.82, z, 0.04, 0.04, 2.35, segs=4, cap_top=False)
+        mb.add_cylinder(umb, x, 2.05, z, 1.35, 0.08, 2.48, segs=8)
+
+
+def build_pmu_patio_and_sculptures(mb: MeshBuilder) -> None:
+    """PMU outdoor seating terrace, Clapping Circle, and Unfinished Block P."""
+    paver = "stone_rgb_9a5646"
+    lime = "stone_rgb_ded3be"
+    gold = "stone_rgb_d8a838"
+
+    # 1. PMU South & West Brick-Paved Outdoor Seating Terraces
+    mb.add_box(lime, 224.0, 0.0, -320.0, 270.0, 0.07, -303.5)
+    mb.add_box(paver, 225.0, 0.07, -319.0, 269.0, 0.10, -304.0)
+    mb.add_box(lime, 182.0, 0.0, -264.0, 196.5, 0.07, -222.0)
+    mb.add_box(paver, 183.0, 0.07, -263.0, 196.0, 0.10, -223.0)
+
+    # PMU South Terrace cafe tables & chairs (flanking the Grand Arch walkway)
+    for tx, tz in ((231.0, -310.0), (237.0, -310.0), (255.0, -310.0), (261.0, -310.0)):
+        add_patio_table_set(mb, tx, tz, umbrella=True)
+    # PMU West Terrace outdoor dining patio
+    for tz in (-256.0, -248.0, -240.0, -232.0):
+        add_patio_table_set(mb, 189.0, tz, umbrella=True)
+        add_bench(mb, 184.5, tz, rot_z=True)
+
+    # 2. Clapping Circle at exact OSM GPS (185.5, -165.4)
+    mb.add_cylinder(lime, 185.5, 0.0, -165.4, 8.2, 8.2, 0.12, segs=20)
+    mb.add_cylinder(paver, 185.5, 0.12, -165.4, 6.4, 6.4, 0.16, segs=20)
+    mb.add_cylinder(lime, 185.5, 0.16, -165.4, 2.2, 2.2, 0.22, segs=16)
+
+    # 3. Unfinished Block P Sculpture at exact OSM GPS (79.6, -176.4)
+    mb.add_cylinder(lime, 79.6, 0.0, -176.4, 3.2, 3.0, 0.45, segs=12)
+    mb.add_box(gold, 78.7, 0.45, -176.8, 79.4, 4.2, -176.0)
+    mb.add_box(gold, 79.4, 3.4, -176.8, 80.7, 4.2, -176.0)
+    mb.add_box(gold, 80.2, 2.2, -176.8, 80.9, 3.5, -176.0)
+    mb.add_box(gold, 79.4, 2.1, -176.8, 80.6, 2.7, -176.0)
 
 
 def add_streetlamp(mb: MeshBuilder, x: float, z: float) -> None:
@@ -802,9 +881,29 @@ def main() -> int:
         build_fountain(mb, cx, cz, major=("engineering" in name))
         f_count += 1
 
-    # 5a. Sculpted Purdue Arches (Armstrong Hall Gateway Arch & PMU Gateway Arch)
-    build_purdue_arch(mb, 18.0, 368.0, modern=True)    # Gateway to the Future (by Armstrong Hall)
-    build_purdue_arch(mb, 248.0, -315.0, modern=False) # Purdue Memorial Union Grand Arch
+    # 5a. Exact-GPS Sculpted Purdue Arches, PMU Outdoor Patio, Clapping Circle & Block P
+    build_purdue_arch(mb, -220.4, 453.3, modern=True)  # Gateway to the Future (exact Wikimedia GPS by Armstrong)
+    build_purdue_arch(mb, 246.0, -312.0, modern=False) # Purdue Memorial Union Grand Arch
+    build_pmu_patio_and_sculptures(mb)
+
+    # 5a2. Real OSM Campus Benches (from /tmp/purdue_extra.json) + plaza benches
+    bench_count = 0
+    extra_path = Path("/tmp/purdue_extra.json")
+    if extra_path.exists():
+        edata = json.load(open(extra_path))
+        for e in edata.get("elements", []):
+            if e.get("type") == "node" and e.get("tags", {}).get("amenity") == "bench":
+                bx, bz = latlon_to_xz(e["lat"], e["lon"], lat0, lon0)
+                add_bench(mb, bx, bz, rot_z=(e["id"] % 2 == 0))
+                bench_count += 1
+    # Plaza benches around Bell Tower, Engineering Fountain, and 3rd Street Mall
+    for bx, bz, rz in (
+        (-10.0, -14.0, False), (10.0, -14.0, False), (-10.0, 14.0, False), (10.0, 14.0, False),
+        (12.0, 142.0, True), (36.0, 142.0, True), (12.0, 158.0, True), (36.0, 158.0, True),
+        (-290.0, 7.0, False), (-315.0, 7.0, False), (-340.0, 7.0, False), (-365.0, 7.0, False),
+    ):
+        add_bench(mb, bx, bz, rot_z=rz)
+        bench_count += 1
 
     # 5b. Glowing Campus Streetlamps along Memorial Mall, Engineering Mall & Chauncey Hill
     lamp_cells: set[tuple[int, int]] = set()
@@ -848,7 +947,7 @@ def main() -> int:
 
     nv, nt = mb.write_obj(OUT_PATH)
     size_mb = OUT_PATH.stat().st_size / (1024 * 1024)
-    print(f"Built {OUT_PATH}: {b_count} buildings, {f_count} fountains, {lamp_count} lamps, {t_count} trees")
+    print(f"Built {OUT_PATH}: {b_count} buildings, {f_count} fountains, {bench_count} benches, {lamp_count} lamps, {t_count} trees")
     print(f"Geometry: {nv:,} vertices, {nt:,} triangles ({size_mb:.2f} MiB)")
     return 0
 

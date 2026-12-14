@@ -51,8 +51,8 @@ const lineHeight = 16;
 const PURDUE_LANDMARKS = [
   { id: 'bell',     pin: '5', name: 'Bell Tower',      x: 0.0,    z: 0.0,    tx: 0.0,    ty: 1.75, tz: -42.0,  yaw: 0.0,  pitch: 0.16, fly: false },
   { id: 'fountain', pin: '6', name: 'Eng Fountain',    x: 23.8,   z: 150.2,  tx: 23.8,   ty: 1.75, tz: 125.0,  yaw: 0.0,  pitch: 0.08, fly: false },
-  { id: 'armarch',  pin: '7', name: 'Armstrong Arch',  x: 18.0,   z: 368.0,  tx: 18.0,   ty: 1.75, tz: 388.0,  yaw: 3.14, pitch: 0.10, fly: false },
-  { id: 'pmuarch',  pin: '8', name: 'PMU Arch',        x: 248.0,  z: -315.0, tx: 248.0,  ty: 1.75, tz: -342.0, yaw: 0.0,  pitch: 0.10, fly: false },
+  { id: 'armarch',  pin: '7', name: 'Armstrong Arch',  x: -220.4, z: 453.3,  tx: -220.4, ty: 1.75, tz: 428.0,  yaw: 0.0,  pitch: 0.10, fly: false },
+  { id: 'pmuarch',  pin: '8', name: 'PMU & Patio',     x: 246.0,  z: -312.0, tx: 246.0,  ty: 1.75, tz: -335.0, yaw: 0.0,  pitch: 0.10, fly: false },
   { id: 'thirdst',  pin: '9', name: '3rd Street',      x: -310.0, z: 1.5,    tx: -310.0, ty: 1.75, tz: 1.5,    yaw: 1.57, pitch: 0.04, fly: false },
   { id: 'chauncey', pin: '0', name: 'Chauncey',        x: 604.0,  z: -395.0, tx: 604.0,  ty: 1.75, tz: -395.0, yaw: 3.14, pitch: 0.08, fly: false },
   { id: 'aerial',   pin: '',  name: 'Aerial Campus',   x: 0.0,    z: 0.0,    tx: 0.0,    ty: 95.0, tz: -180.0, yaw: 0.0,  pitch: -0.38, fly: true },
