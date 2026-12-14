@@ -46,7 +46,16 @@ enum {
     MAX_SUB = MAX_CELLS * TTY_SUB_X * TTY_SUB_Y,
     MAP_W = 36,
     MAP_H = 18,
+    CHAT_MAX = 6,
+    CHAT_LEN = 240,
 };
+
+typedef struct {
+    char user[24];
+    char text[CHAT_LEN + 1];
+    TtyRGB color;
+    double ts;
+} ChatMsg;
 
 typedef struct {
     char key;
@@ -99,6 +108,9 @@ typedef struct {
 static SharedScene g_scenes[MAX_SCENES];
 static int g_scene_count = 0;
 static PlayerSlot g_players[MAX_PLAYERS];
+static ChatMsg g_chat[CHAT_MAX];
+static int g_chat_count = 0;
+static int g_chat_head = 0;
 static pthread_mutex_t g_player_mu = PTHREAD_MUTEX_INITIALIZER;
 static volatile sig_atomic_t g_stop = 0;
 
@@ -379,6 +391,29 @@ static int count_online_players(void) {
     return cnt;
 }
 
+static void post_chat_msg(const char *user, TtyRGB color, const char *text, double now) {
+    char clean[CHAT_LEN + 1];
+    int n = 0;
+    for (int i = 0; text[i] && n < CHAT_LEN; ++i) {
+        unsigned char c = (unsigned char)text[i];
+        if (c >= 0x20 && c <= 0x7E) clean[n++] = (char)c;
+    }
+    clean[n] = '\0';
+    if (n == 0) return;
+
+    pthread_mutex_lock(&g_player_mu);
+    ChatMsg *m = &g_chat[g_chat_head];
+    snprintf(m->user, sizeof m->user, "%s", (user && *user) ? user : "guest");
+    memcpy(m->text, clean, (size_t)n + 1);
+    m->color = color;
+    m->ts = now;
+    g_chat_head = (g_chat_head + 1) % CHAT_MAX;
+    if (g_chat_count < CHAT_MAX) ++g_chat_count;
+    pthread_mutex_unlock(&g_player_mu);
+
+    fprintf(stderr, "[ttypurdue] <chat> %s: %s\n", (user && *user) ? user : "guest", clean);
+}
+
 static void *client_thread(void *arg) {
     ssh_session session = (ssh_session)arg;
     SshClientState st;
@@ -540,6 +575,11 @@ static void *client_thread(void *arg) {
     char toast[48] = "";
     double toast_until = 0.0;
     int map_ox = 2, map_oy = 2;
+    int chat_mode = 0;
+    char chat_buf[CHAT_LEN + 1];
+    int chat_len = 0;
+    chat_buf[0] = '\0';
+    TtyRGB my_color = g_players[slot].shirt;
 
     TtyTemporalHistory hist = {
         .prev_glyphs = prev_g, .prev_depth = prev_d,
@@ -577,7 +617,8 @@ static void *client_thread(void *arg) {
             active_until = now + 0.35;
             for (int i = 0; i < n; ++i) {
                 unsigned char c = kbuf[i];
-                if (c == 'q' || c == 'Q' || c == 3 || c == 4) { quit = 1; break; }
+                if (c == 3 || c == 4) { quit = 1; break; }
+                if (!chat_mode && (c == 'q' || c == 'Q')) { quit = 1; break; }
                 if (c == 27 && i + 2 < n && kbuf[i + 1] == '[' && kbuf[i + 2] == '<') {
                     int j = i + 3, btn = 0, mx = 0, my = 0;
                     while (j < n && kbuf[j] >= '0' && kbuf[j] <= '9') btn = btn * 10 + (kbuf[j++] - '0');
@@ -637,8 +678,32 @@ static void *client_thread(void *arg) {
                         else if (fin == 'A') { k_pu = pressed; if (pressed) t_pu = now; }
                         else if (fin == 'B') { k_pd = pressed; if (pressed) t_pd = now; }
                         else if (fin == 'u' && has_p1) {
+                            int ch_raw = p1;
                             int ch = (p1 >= 'A' && p1 <= 'Z') ? (p1 + 32) : p1;
                             if (ch == 'c' && p2 >= 5 && ((p2 - 1) & 4)) { quit = 1; break; }
+                            if (chat_mode) {
+                                if (kev == 1 || kev == 2) {
+                                    if (ch_raw == 13) {
+                                        if (chat_len > 0) post_chat_msg(st.username, my_color, chat_buf, now);
+                                        chat_len = 0; chat_buf[0] = '\0'; chat_mode = 0; sent_w = 0;
+                                    } else if (ch_raw == 27) {
+                                        chat_len = 0; chat_buf[0] = '\0'; chat_mode = 0; sent_w = 0;
+                                    } else if (ch_raw == 127 || ch_raw == 8) {
+                                        if (chat_len > 0) chat_buf[--chat_len] = '\0';
+                                    } else if (ch_raw >= 32 && ch_raw <= 126 && chat_len < CHAT_LEN) {
+                                        int out_c = ch_raw;
+                                        if ((p2 >= 2) && ((p2 - 1) & 1) && out_c >= 'a' && out_c <= 'z') out_c -= 32;
+                                        chat_buf[chat_len++] = (char)out_c;
+                                        chat_buf[chat_len] = '\0';
+                                    }
+                                }
+                                i = j; continue;
+                            }
+                            if (ch_raw == 13 && kev == 1) {
+                                chat_mode = 1; chat_len = 0; chat_buf[0] = '\0';
+                                k_w = k_s = k_a = k_d = k_up = k_dn = k_yl = k_yr = k_pu = k_pd = 0;
+                                i = j; continue;
+                            }
                             if (ch == 'w') { k_w = pressed; if (pressed) t_w = now; }
                             else if (ch == 's') { k_s = pressed; if (pressed) t_s = now; }
                             else if (ch == 'a') { k_a = pressed; if (pressed) t_a = now; }
@@ -684,6 +749,25 @@ static void *client_thread(void *arg) {
                         i = j;
                         continue;
                     }
+                }
+                if (chat_mode) {
+                    if (c == '\r' || c == '\n') {
+                        if (chat_len > 0) post_chat_msg(st.username, my_color, chat_buf, now);
+                        chat_len = 0; chat_buf[0] = '\0'; chat_mode = 0; sent_w = 0;
+                    } else if (c == 27) {
+                        chat_len = 0; chat_buf[0] = '\0'; chat_mode = 0; sent_w = 0;
+                    } else if (c == 127 || c == 8) {
+                        if (chat_len > 0) chat_buf[--chat_len] = '\0';
+                    } else if (c >= 32 && c <= 126 && chat_len < CHAT_LEN) {
+                        chat_buf[chat_len++] = (char)c;
+                        chat_buf[chat_len] = '\0';
+                    }
+                    continue;
+                }
+                if (c == '\r' || c == '\n') {
+                    chat_mode = 1; chat_len = 0; chat_buf[0] = '\0';
+                    k_w = k_s = k_a = k_d = k_up = k_dn = k_yl = k_yr = k_pu = k_pd = 0;
+                    continue;
                 }
                 if (c == 'w' || c == 'W') t_w = now;
                 else if (c == 's' || c == 'S') t_s = now;
@@ -1016,7 +1100,7 @@ static void *client_thread(void *arg) {
                     " U      Weather (Rain/Snow)  ",
                     " V      Mode    O  Neural GI ",
                     " P      Palette M  Close Map ",
-                    " Q      Quit                 ",
+                    " Enter  Chat    Q  Quit      ",
                 };
                 int hx0 = box_x + MAP_W + 2;
                 for (int r = 0; r < 18 && r < MAP_H; ++r) {
@@ -1026,6 +1110,57 @@ static void *client_thread(void *arg) {
                         glyphs[hidx] = line[c];
                         fg[hidx] = (r == 0 || r == 1 || (r >= 3 && r <= 8 && c <= 4)) ? fg_hi : fg_tx;
                         bg[hidx] = bg_ui;
+                    }
+                }
+            }
+        }
+
+        /* In-Memory Rolling Global Chat Overlay (bottom-left, up to 6 messages, zero DB) */
+        {
+            ChatMsg snap[CHAT_MAX];
+            int snap_n = 0;
+            pthread_mutex_lock(&g_player_mu);
+            int start = (g_chat_head - g_chat_count + CHAT_MAX) % CHAT_MAX;
+            for (int ci = 0; ci < g_chat_count; ++ci) {
+                ChatMsg *cm = &g_chat[(start + ci) % CHAT_MAX];
+                if (chat_mode || (now - cm->ts) < 20.0) snap[snap_n++] = *cm;
+            }
+            pthread_mutex_unlock(&g_player_mu);
+
+            if ((snap_n > 0 || chat_mode) && rows > 8 && cols > 30) {
+                int max_cw = cols - 4;
+                if (max_cw > 78) max_cw = 78;
+                int base_y = rows - (chat_mode ? 2 : 1);
+                const TtyRGB cbg = {10, 10, 9};
+                const TtyRGB ctxt = {232, 228, 216};
+                const TtyRGB cacc = {229, 169, 60};
+
+                for (int si = snap_n - 1; si >= 0 && base_y >= 1; --si) {
+                    char line[300];
+                    snprintf(line, sizeof line, " %s: %s ", snap[si].user, snap[si].text);
+                    int ulen = (int)strlen(snap[si].user) + 2;
+                    int llen = (int)strlen(line);
+                    if (llen > max_cw) llen = max_cw;
+                    for (int x = 0; x < llen; ++x) {
+                        size_t idx = (size_t)base_y * (size_t)cols + (size_t)(1 + x);
+                        glyphs[idx] = line[x];
+                        fg[idx] = (x <= ulen) ? snap[si].color : ctxt;
+                        bg[idx] = cbg;
+                    }
+                    --base_y;
+                }
+                if (chat_mode) {
+                    char prompt[300];
+                    int show_off = chat_len > (max_cw - 9) ? (chat_len - (max_cw - 9)) : 0;
+                    snprintf(prompt, sizeof prompt, " SAY> %s_ ", chat_buf + show_off);
+                    int plen = (int)strlen(prompt);
+                    if (plen > max_cw) plen = max_cw;
+                    int py = rows - 1;
+                    for (int x = 0; x < max_cw; ++x) {
+                        size_t idx = (size_t)py * (size_t)cols + (size_t)(1 + x);
+                        glyphs[idx] = (x < plen) ? prompt[x] : ' ';
+                        fg[idx] = (x < 6) ? cacc : ctxt;
+                        bg[idx] = (TtyRGB){18, 18, 16};
                     }
                 }
             }
@@ -1113,7 +1248,7 @@ static void *client_thread(void *arg) {
         }
         pos += (size_t)snprintf(
             out_buf + pos, out_cap - pos,
-            "\033[%d;1H\033[0m\033[K\033[7m ttypurdue \033[0m %s | %d online | %02d:%02d%s %s | %.0ffps | M:Map+Help 5:Bell 6:Fntn 7:ArmArch 8:PMU 9:3rdSt 0:Chncy Q:Quit\033[?2026l",
+            "\033[%d;1H\033[0m\033[K\033[7m ttypurdue \033[0m %s | %d online | %02d:%02d%s %s | %.0ffps | Enter:Chat M:Map+Help 5-9/0:Warp Q:Quit\033[?2026l",
             rows + 1, loc_buf, online, clk_h12, clk_m, ampm, weather_names[sky.weather], fps);
 
         if (channel_write_all(st.channel, out_buf, pos) != 0) break;
