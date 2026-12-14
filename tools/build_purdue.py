@@ -509,6 +509,23 @@ def build_detailed_building(mb: MeshBuilder, ring: list[tuple[float, float]],
             b3 = mb.add_v(x0 + nx * 0.14, by + 0.16, z0 + nz * 0.14)
             mb.add_quad(trim_mat + "_lod_", b0, b1, b2, b3)
 
+        # Ground-floor grand limestone entry portico on core academic/campus buildings
+        if is_core and h >= 9.0 and elen >= 16.0 and i == 0:
+            s_mid = elen * 0.5
+            ew = min(3.4, elen * 0.22)
+            eh = min(3.6, plinth_h + floor_h * 0.95)
+            d0 = mb.add_v(x0 + ux * (s_mid - ew * 0.5) + nx * 0.14, 0.12, z0 + uz * (s_mid - ew * 0.5) + nz * 0.14)
+            d1 = mb.add_v(x0 + ux * (s_mid + ew * 0.5) + nx * 0.14, 0.12, z0 + uz * (s_mid + ew * 0.5) + nz * 0.14)
+            d2 = mb.add_v(x0 + ux * (s_mid + ew * 0.5) + nx * 0.14, eh, z0 + uz * (s_mid + ew * 0.5) + nz * 0.14)
+            d3 = mb.add_v(x0 + ux * (s_mid - ew * 0.5) + nx * 0.14, eh, z0 + uz * (s_mid - ew * 0.5) + nz * 0.14)
+            mb.add_quad("glass_rgb_263a4e_lod_", d0, d1, d2, d3)
+            # Projecting limestone entrance canopy lintel
+            e0 = mb.add_v(x0 + ux * (s_mid - ew * 0.65) + nx * 0.10, eh, z0 + uz * (s_mid - ew * 0.65) + nz * 0.10)
+            e1 = mb.add_v(x0 + ux * (s_mid + ew * 0.65) + nx * 0.10, eh, z0 + uz * (s_mid + ew * 0.65) + nz * 0.10)
+            e2 = mb.add_v(x0 + ux * (s_mid + ew * 0.65) + nx * 1.15, eh + 0.35, z0 + uz * (s_mid + ew * 0.65) + nz * 1.15)
+            e3 = mb.add_v(x0 + ux * (s_mid - ew * 0.65) + nx * 1.15, eh + 0.35, z0 + uz * (s_mid - ew * 0.65) + nz * 1.15)
+            mb.add_quad(trim_mat + "_lod_", e0, e1, e2, e3)
+
         # Framed glass windows (continuous ribbon windows on modern glass buildings, punched bays on brick)
         if modern:
             for fl in range(max_floors_win):
@@ -533,12 +550,19 @@ def build_detailed_building(mb: MeshBuilder, ring: list[tuple[float, float]],
                     if wy1 >= cornice_y0 - 0.1:
                         continue
                     off_w = 0.08
+                    # Subtle continuous limestone window sill band on core academic buildings
+                    if is_core and elen >= 10.0 and fl >= 1:
+                        sl0 = mb.add_v(x0 + ux * 0.4 + nx * 0.13, wy0 - 0.14, z0 + uz * 0.4 + nz * 0.13)
+                        sl1 = mb.add_v(x1 - ux * 0.4 + nx * 0.13, wy0 - 0.14, z1 - uz * 0.4 + nz * 0.13)
+                        sl2 = mb.add_v(x1 - ux * 0.4 + nx * 0.13, wy0, z1 - uz * 0.4 + nz * 0.13)
+                        sl3 = mb.add_v(x0 + ux * 0.4 + nx * 0.13, wy0, z0 + uz * 0.4 + nz * 0.13)
+                        mb.add_quad(trim_mat + "_lod_", sl0, sl1, sl2, sl3)
                     for wi in range(n_win):
                         s_mid = 0.6 + (wi + 0.5) * step
                         s0 = s_mid - win_w * 0.5
                         s1 = s_mid + win_w * 0.5
                         w0 = mb.add_v(x0 + ux * s0 + nx * off_w, wy0, z0 + uz * s0 + nz * off_w)
-                        w1 = mb.add_v(x1 * 0.0 + x0 + ux * s1 + nx * off_w, wy0, z0 + uz * s1 + nz * off_w)
+                        w1 = mb.add_v(x0 + ux * s1 + nx * off_w, wy0, z0 + uz * s1 + nz * off_w)
                         w2 = mb.add_v(x0 + ux * s1 + nx * off_w, wy1, z0 + uz * s1 + nz * off_w)
                         w3 = mb.add_v(x0 + ux * s0 + nx * off_w, wy1, z0 + uz * s0 + nz * off_w)
                         mb.add_quad(glass_mat + "_lod_", w0, w1, w2, w3)
@@ -564,21 +588,39 @@ def build_detailed_building(mb: MeshBuilder, ring: list[tuple[float, float]],
 
 
 def add_ribbon(mb: MeshBuilder, pts: list[tuple[float, float]], half_w: float, y: float, mat: str) -> None:
+    """Continuous miter-joined ribbon so curving walkways (e.g. Lawson -> 3rd St -> Bell Tower) have zero gaps."""
     if len(pts) < 2:
         return
-    for i in range(len(pts) - 1):
-        x0, z0 = pts[i]
-        x1, z1 = pts[i + 1]
-        dx, dz = x1 - x0, z1 - z0
-        d = math.hypot(dx, dz)
-        if d < 0.25:
-            continue
-        nx, nz = (-dz / d) * half_w, (dx / d) * half_w
-        v0 = mb.add_v(x0 - nx, y, z0 - nz)
-        v1 = mb.add_v(x0 + nx, y, z0 + nz)
-        v2 = mb.add_v(x1 + nx, y, z1 + nz)
-        v3 = mb.add_v(x1 - nx, y, z1 - nz)
-        mb.add_quad(mat, v0, v1, v2, v3)
+    # Compute smooth averaged perpendicular normal at each vertex
+    n = len(pts)
+    left_v: list[int] = []
+    right_v: list[int] = []
+    for i in range(n):
+        nx_acc, nz_acc = 0.0, 0.0
+        if i > 0:
+            dx, dz = pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]
+            d = math.hypot(dx, dz)
+            if d > 1e-4:
+                nx_acc += -dz / d
+                nz_acc += dx / d
+        if i + 1 < n:
+            dx, dz = pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]
+            d = math.hypot(dx, dz)
+            if d > 1e-4:
+                nx_acc += -dz / d
+                nz_acc += dx / d
+        nl = math.hypot(nx_acc, nz_acc)
+        if nl < 1e-4:
+            nx, nz = 1.0, 0.0
+        else:
+            nx, nz = nx_acc / nl, nz_acc / nl
+        # Clamp miter stretch on sharp bends
+        scale = half_w * min(1.35, 1.0 / max(0.74, nl * 0.5 if (0 < i < n - 1) else 1.0))
+        x, z = pts[i]
+        left_v.append(mb.add_v(x - nx * scale, y, z - nz * scale))
+        right_v.append(mb.add_v(x + nx * scale, y, z + nz * scale))
+    for i in range(n - 1):
+        mb.add_quad(mat, left_v[i], right_v[i], right_v[i + 1], left_v[i + 1])
 
 
 def add_tree(mb: MeshBuilder, x: float, z: float, seed: int) -> None:
@@ -791,37 +833,62 @@ def main() -> int:
         for a, b, c in ear_clip_triangulate(ring):
             mb.add_tri(mat, vs[a], vs[b], vs[c])
 
-    # 3. Roads, Sidewalks, & Purdue Brick Walkways
+    # 3. Roads, Sidewalks, Curving Campus Walkways & Filled Brick Pedestrian Plazas
+    # Distinct y-elevation strata prevent Z-fighting: grass=0.00, parks=0.02, roads=0.06, walkways=0.09, brick malls=0.11
     hwy_widths = {
-        "primary": (6.0, "stone_rgb_464a52", 0.045),
-        "secondary": (5.0, "stone_rgb_4a4e56", 0.045),
-        "tertiary": (4.2, "stone_rgb_50545c", 0.045),
-        "residential": (3.6, "stone_rgb_565a62", 0.042),
-        "unclassified": (3.6, "stone_rgb_565a62", 0.042),
-        "service": (2.6, "stone_rgb_62666e", 0.040),
-        "pedestrian": (3.2, "stone_rgb_b8846c", 0.050),
-        "footway": (1.5, "stone_rgb_c2bcb0", 0.048),
-        "path": (1.4, "stone_rgb_beb8ac", 0.048),
-        "cycleway": (1.8, "stone_rgb_98928a", 0.048),
+        "primary": (6.2, "stone_rgb_3a3e46", 0.060),
+        "secondary": (5.2, "stone_rgb_3e424a", 0.060),
+        "tertiary": (4.4, "stone_rgb_444850", 0.058),
+        "residential": (3.8, "stone_rgb_4c5058", 0.056),
+        "unclassified": (3.8, "stone_rgb_4c5058", 0.056),
+        "living_street": (3.6, "stone_rgb_9a6654", 0.085),
+        "service": (2.8, "stone_rgb_585c64", 0.054),
+        "pedestrian": (3.4, "stone_rgb_a86854", 0.105),
+        "footway": (1.85, "stone_rgb_c8c2b6", 0.088),
+        "path": (1.75, "stone_rgb_c2bcb0", 0.088),
+        "cycleway": (2.1, "stone_rgb_8a8680", 0.092),
+        "steps": (2.0, "stone_rgb_dad2c2", 0.095),
     }
     for e in els:
         if e["type"] != "way":
             continue
-        hw = e.get("tags", {}).get("highway")
+        tags = e.get("tags", {})
+        hw = tags.get("highway")
         if hw not in hwy_widths:
             continue
-        pts = [latlon_to_xz(*nodes[nid], lat0, lon0) for nid in e.get("nodes", []) if nid in nodes]
+        nids = e.get("nodes", [])
+        pts = [latlon_to_xz(*nodes[nid], lat0, lon0) for nid in nids if nid in nodes]
         if len(pts) < 2:
             continue
-        # Simplify closely spaced road points
-        spts = [pts[0]]
-        for p in pts[1:]:
-            if math.hypot(p[0] - spts[-1][0], p[1] - spts[-1][1]) >= 2.2:
-                spts.append(p)
-        if len(spts) == 1:
-            spts.append(pts[-1])
         half_w, mat, y = hwy_widths[hw]
+        # Fill closed pedestrian plazas (e.g. Bell Tower Plaza, Memorial Mall, Purdue Mall) with brick pavers!
+        if hw in ("pedestrian", "footway") and tags.get("area") == "yes" and len(nids) >= 4 and nids[0] == nids[-1]:
+            ring = simplify_ring(pts, min_edge=1.0)
+            if 3 <= len(ring) <= 80:
+                vs = [mb.add_v(x, 0.10, z) for x, z in ring]
+                for a, b, c in ear_clip_triangulate(ring):
+                    mb.add_tri("stone_rgb_a66452", vs[a], vs[b], vs[c])
+            continue
+        # Preserve smooth curves (1.1m step + always keep exact endpoint!)
+        min_step = 1.1 if hw in ("footway", "path", "pedestrian", "cycleway") else 2.0
+        spts = [pts[0]]
+        for p in pts[1:-1]:
+            if math.hypot(p[0] - spts[-1][0], p[1] - spts[-1][1]) >= min_step:
+                spts.append(p)
+        if math.hypot(pts[-1][0] - spts[-1][0], pts[-1][1] - spts[-1][1]) >= 0.2:
+            spts.append(pts[-1])
+        if len(spts) < 2:
+            continue
+        # Use warm Purdue brick pavers for named malls / 3rd Street / core pedestrian paths
+        surf = tags.get("surface", "").lower()
+        name_l = tags.get("name", "").lower()
+        if "brick" in surf or "paving" in surf or "3rd street" in name_l or "mall" in name_l:
+            mat = "stone_rgb_a86652"
+            y = 0.105
         add_ribbon(mb, spts, half_w, y, mat)
+        # Subtle yellow center-line stripe on primary/secondary streets
+        if hw in ("primary", "secondary"):
+            add_ribbon(mb, spts, 0.16, y + 0.012, "stone_rgb_d4aa3c_lod_")
 
     # 4. All 1,180+ Buildings + Sculpted Hero Landmarks
     b_count = 0
